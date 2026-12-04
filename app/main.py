@@ -5,7 +5,7 @@ import json
 import logging
 import secrets
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from typing import Literal
@@ -36,6 +36,8 @@ from app.poller import Poller, create_account_poller, create_owlet_poller, histo
 from app.pwa import MANIFEST, SERVICE_WORKER_JS
 from app.quality import is_offline_reading
 from app.ratelimit import RateLimiter
+from app.rhythm_rollups import BUCKETS as RHYTHM_BUCKETS
+from app.rhythm_rollups import RhythmRollups
 from app.rhythms_page import render_rhythms_page
 from app.security import hash_password
 from app.store import ReadingStore
@@ -125,6 +127,7 @@ def create_app(
     auth_store = auth_store or AuthStore(settings.database_path)
     state: dict[str, object] = {"store": store}
     rollup_cache: dict[tuple, tuple[float, dict]] = {}
+    rhythm_rollups = RhythmRollups(store)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -202,9 +205,14 @@ def create_app(
             if pollers:
                 state["pollers"] = pollers
                 state["clients"] = clients
+        rollup_task = asyncio.create_task(rhythm_rollups.run()) if start_poller and not remote_mode else None
         try:
             yield
         finally:
+            if rollup_task is not None:
+                rollup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await rollup_task
             for poller in pollers:
                 await poller.stop()
             for client in clients:
@@ -786,18 +794,17 @@ def create_app(
         if cached and now_monotonic - cached[0] < 45:
             payload = cached[1]
         else:
-            # 300k covers a gapless 14-day window at the 5s poll cadence — the
-            # Rhythms pages ask for 336h and must not lose their oldest days.
-            rows = await store.get_analysis_readings(
-                hours=hours, limit=300_000, device_serial=device, account_ids=ids
-            )
-            rows = await store.exclude_challenge_readings(rows, account_ids=ids)
-            payload = {
-                "bucket": bucket,
-                "rollups": build_rollups(
-                    rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical
-                ),
-            }
+            values = None
+            if hours == 336 and device is None and len(ids) == 1 and bucket in RHYTHM_BUCKETS:
+                values = await rhythm_rollups.get(ids[0], bucket, (o2_warn, o2_critical))
+            if values is None:
+                # 300k covers a gapless 14-day window at the 5s poll cadence.
+                rows = await store.get_analysis_readings(
+                    hours=hours, limit=300_000, device_serial=device, account_ids=ids
+                )
+                rows = await store.exclude_challenge_readings(rows, account_ids=ids)
+                values = build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical)
+            payload = {"bucket": bucket, "rollups": values}
             rollup_cache[key] = (now_monotonic, payload)
             while len(rollup_cache) > 64:
                 rollup_cache.pop(next(iter(rollup_cache)))
