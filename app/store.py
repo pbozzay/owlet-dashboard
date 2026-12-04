@@ -234,9 +234,57 @@ class ReadingStore:
                 """
             )
             await self._ensure_account_schema(db)
+            await self._ensure_rhythm_rollup_schema(db)
             await self._ensure_notification_backfill(db)
             await db.commit()
         self._schema_ready = True
+
+    async def _ensure_rhythm_rollup_schema(self, db: aiosqlite.Connection) -> None:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS rhythm_rollups (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL DEFAULT 0,
+                saved_revision INTEGER NOT NULL DEFAULT -1,
+                watch_from TEXT NOT NULL,
+                watch_until TEXT NOT NULL,
+                refreshed_for TEXT,
+                covered_from TEXT,
+                covered_until TEXT,
+                warn INTEGER,
+                critical INTEGER,
+                payload TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_account_rhythm_rollups
+            AFTER DELETE ON accounts
+            BEGIN
+                DELETE FROM rhythm_rollups WHERE account_id = OLD.id;
+            END
+        """)
+        # Catch imports and corrections even when they write directly to SQLite.
+        # Ordinary new samples in the live tail do not invalidate the history.
+        for table in ("readings", "oxygen_challenges"):
+            for event, rows in (
+                ("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))
+            ):
+                conditions = []
+                for row in rows:
+                    condition = f"account_id = {row}.account_id"
+                    if table == "readings":
+                        condition += (
+                            f" AND {row}.recorded_at >= watch_from"
+                            f" AND {row}.recorded_at < watch_until"
+                        )
+                    conditions.append(f"({condition})")
+                await db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS invalidate_rhythm_{table}_{event.lower()}
+                    AFTER {event} ON {table}
+                    BEGIN
+                        UPDATE rhythm_rollups SET revision = revision + 1
+                        WHERE {" OR ".join(conditions)};
+                    END
+                """)
 
     async def _ensure_account_schema(self, db: aiosqlite.Connection) -> None:
         await self._ensure_account_preference_schema(db)
@@ -1022,15 +1070,20 @@ class ReadingStore:
         device_serial: str | None = None,
         account_id: int | None = None,
         account_ids: list[int] | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> list[OwletReading]:
         """Return readings for summaries without materializing large raw payloads."""
 
         await self.init()
         if account_ids is not None and not account_ids:
             return []
-        latest = await self._latest_timestamp(
-            device_serial=device_serial, account_id=account_id, account_ids=account_ids
-        )
+        if hours is not None and start is None:
+            latest = await self._latest_timestamp(
+                device_serial=device_serial, account_id=account_id, account_ids=account_ids
+            )
+            if latest:
+                start = datetime.fromisoformat(latest) - timedelta(hours=hours)
         where_parts: list[str] = []
         params: list[Any] = []
         if account_id is not None:
@@ -1043,11 +1096,12 @@ class ReadingStore:
         if device_serial:
             where_parts.append("device_serial = ?")
             params.append(device_serial)
-        if latest and hours is not None:
-            latest_dt = datetime.fromisoformat(latest)
-            cutoff = latest_dt - timedelta(hours=int(hours))
+        if start is not None:
             where_parts.append("recorded_at >= ?")
-            params.append(cutoff.isoformat())
+            params.append(start.isoformat())
+        if end is not None:
+            where_parts.append("recorded_at < ?")
+            params.append(end.isoformat())
         where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
         params.append(limit)
 

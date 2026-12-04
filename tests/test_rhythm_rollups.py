@@ -1,0 +1,134 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.analytics import build_rollups, resolve_o2_thresholds
+from app.main import create_app
+from app.models import OwletReading
+from app.rhythm_rollups import BUCKETS, RhythmRollups
+from tests.conftest import client_for, make_user
+from tests.conftest import test_settings as settings_for_test
+
+
+@pytest.mark.asyncio
+async def test_rhythm_refresh_uses_account_timezones(app_bundle, monkeypatch):
+    _, store, _ = app_bundle
+    eastern = await store.create_account(email="east@example.test")
+    offset = await store.create_account(email="offset@example.test")
+    utc = await store.create_account(email="utc@example.test")
+    await store.update_account_preferences(eastern["id"], dashboard_preferences={
+        "timezone": "America/New_York", "tz_offset_minutes": -300,
+    })
+    await store.update_account_preferences(offset["id"], dashboard_preferences={
+        "tz_offset_minutes": 345,
+    })
+    rollups = RhythmRollups(store)
+    cutoffs = {}
+
+    async def capture_cutoff(account_id, noon, thresholds):
+        cutoffs[account_id] = noon
+
+    monkeypatch.setattr(rollups, "_refresh_account", capture_cutoff)
+    # New York jumps from UTC-5 to UTC-4 on this day.
+    await rollups.refresh(datetime(2026, 3, 8, 16, 30, tzinfo=UTC))
+    assert cutoffs == {
+        eastern["id"]: datetime(2026, 3, 7, 17, tzinfo=UTC),
+        offset["id"]: datetime(2026, 3, 8, 6, 15, tzinfo=UTC),
+        utc["id"]: datetime(2026, 3, 8, 12, tzinfo=UTC),
+    }
+    await rollups.refresh(datetime(2026, 3, 8, 16, 31, tzinfo=UTC))
+    assert cutoffs[eastern["id"]] == datetime(2026, 3, 8, 16, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_bundle, monkeypatch):
+    _, store, auth = app_bundle
+    user, session = await make_user(auth, "rhythms@example.test")
+    account = await store.create_account(email="sock@example.test", user_id=user["id"])
+    other = await store.create_account(email="other@example.test", user_id=user["id"])
+    account_id = account["id"]
+    scheduled = datetime(2026, 11, 25, 12, 31, tzinfo=UTC)
+    noon = scheduled.replace(minute=0)
+    latest = scheduled + timedelta(hours=3, seconds=11)
+    start = latest - timedelta(days=14)
+
+    async def insert(when, oxygen=96, owner=account_id):
+        await store.insert_reading(
+            OwletReading(device_serial="synthetic", recorded_at=when, heart_rate=120,
+                         oxygen_saturation=oxygen, sleep_state="8"),
+            account_id=owner,
+        )
+
+    for when in (
+        start - timedelta(seconds=5), start, start + timedelta(seconds=5),
+        start + timedelta(minutes=15), noon - timedelta(seconds=5),
+        noon, noon + timedelta(seconds=5), latest,
+    ):
+        await insert(when)
+    await insert(noon - timedelta(seconds=10), oxygen=70, owner=other["id"])
+
+    thresholds = resolve_o2_thresholds(None)
+    saved = RhythmRollups(store)
+    await saved.refresh(scheduled)
+    readings = await store.get_analysis_readings(hours=336, account_id=account_id)
+    expected = {bucket: build_rollups(readings, bucket) for bucket in BUCKETS}
+
+    # Reopen the database to check persistence and require the API to read only
+    # the explicit live ranges, never the full 336-hour window.
+    reopened = type(store)(store.db_path)
+    await reopened.init()
+    original = reopened.get_analysis_readings
+
+    async def read_live_ranges(**kwargs):
+        assert kwargs["hours"] is None and kwargs["start"] is not None
+        return await original(**kwargs)
+
+    monkeypatch.setattr(reopened, "get_analysis_readings", read_live_ranges)
+    app = create_app(store=reopened, auth_store=auth, settings=settings_for_test(), start_poller=False)
+    with client_for(app, session) as client:
+        for bucket in BUCKETS:
+            response = client.get("/api/rollups", params={
+                "account": account_id, "bucket": bucket, "hours": 336,
+            })
+            assert response.status_code == 200
+            assert response.json()["rollups"] == expected[bucket]
+
+    await insert(latest + timedelta(seconds=5))
+    assert await saved.get(account_id, "30m", thresholds) is not None
+
+    # An old correction and a settings change both require a rebuild.
+    await insert(noon - timedelta(seconds=5), oxygen=87)
+    assert await saved.get(account_id, "30m", thresholds) is None
+    await store.update_account_preferences(account_id, dashboard_preferences={"o2_warn_threshold": 92})
+    await saved.refresh(scheduled)
+    new_thresholds = (92, thresholds[1])
+    assert await saved.get(account_id, "30m", thresholds) is None
+    readings = await store.get_analysis_readings(hours=336, account_id=account_id)
+    assert await saved.get(account_id, "30m", new_thresholds) == build_rollups(
+        readings, "30m", o2_warn=92
+    )
+
+    await insert(latest + timedelta(days=1))
+    original = store.get_analysis_readings
+
+    async def read_new_history(**kwargs):
+        assert kwargs["start"] >= noon
+        return await original(**kwargs)
+
+    with monkeypatch.context() as incremental:
+        incremental.setattr(store, "get_analysis_readings", read_new_history)
+        await saved.refresh(scheduled + timedelta(days=1))
+
+    readings = await store.get_analysis_readings(hours=336, account_id=account_id)
+    assert await saved.get(account_id, "30m", new_thresholds) == build_rollups(
+        readings, "30m", o2_warn=92
+    )
+
+    await store.create_oxygen_challenge(start_time=noon, end_time=noon + timedelta(seconds=10),
+                                       account_id=account_id)
+    assert await saved.get(account_id, "30m", new_thresholds) is None
+    await saved.refresh(scheduled + timedelta(days=1))
+    filtered = await store.exclude_challenge_readings(readings, account_id=account_id)
+    assert await saved.get(account_id, "30m", new_thresholds) == build_rollups(
+        filtered, "30m", o2_warn=92
+    )
