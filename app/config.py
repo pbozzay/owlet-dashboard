@@ -1,9 +1,26 @@
 from __future__ import annotations
 
+from datetime import UTC, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def account_timezone(prefs: dict[str, Any]) -> tzinfo:
+    """Use the configured time zone, then the saved device offset, then UTC."""
+    name = prefs.get("timezone")
+    if isinstance(name, str) and name:
+        try:
+            return ZoneInfo(name)
+        except (KeyError, ValueError, ZoneInfoNotFoundError):
+            pass
+    offset = prefs.get("tz_offset_minutes")
+    if isinstance(offset, (int, float)) and -840 <= offset <= 840:
+        return timezone(timedelta(minutes=int(offset)))
+    return UTC
 
 
 class Settings(BaseSettings):

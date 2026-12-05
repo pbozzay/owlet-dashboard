@@ -234,9 +234,67 @@ class ReadingStore:
                 """
             )
             await self._ensure_account_schema(db)
+            await self._ensure_reading_rollup_schema(db)
             await self._ensure_notification_backfill(db)
             await db.commit()
         self._schema_ready = True
+
+    async def _ensure_reading_rollup_schema(self, db: aiosqlite.Connection) -> None:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS reading_rollups_v1 (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL DEFAULT 0,
+                saved_revision INTEGER NOT NULL DEFAULT -1,
+                watch_from TEXT NOT NULL,
+                watch_until TEXT NOT NULL,
+                refreshed_for TEXT,
+                covered_from TEXT,
+                covered_until TEXT,
+                payload TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_account_reading_rollups_v1
+            AFTER DELETE ON accounts
+            BEGIN
+                DELETE FROM reading_rollups_v1 WHERE account_id = OLD.id;
+            END
+        """)
+        # Catch imports and corrections even when they write directly to SQLite.
+        # Ordinary new samples in the live tail do not invalidate the history.
+        for table in ("readings", "oxygen_challenges"):
+            for event, rows in (
+                ("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))
+            ):
+                conditions = []
+                for row in rows:
+                    condition = f"account_id = {row}.account_id"
+                    if table == "readings":
+                        condition += (
+                            f" AND {row}.recorded_at >= watch_from"
+                            f" AND {row}.recorded_at < watch_until"
+                        )
+                    conditions.append(f"({condition})")
+                when = ""
+                trigger = f"invalidate_reading_rollup_v1_{table}_{event.lower()}"
+                if table == "readings" and event == "UPDATE":
+                    # Identical history imports still count as imports, but do not dirty rollups.
+                    columns = (
+                        "account_id", "device_serial", "recorded_at", "heart_rate",
+                        "oxygen_saturation", "battery", "movement", "sleep_state",
+                        "skin_temperature", "raw_json", "signal_strength", "charging",
+                        "battery_minutes", "movement_bucket", "oxygen_10_av",
+                    )
+                    when = "WHEN " + " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
+                await db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS {trigger}
+                    AFTER {event} ON {table}
+                    {when}
+                    BEGIN
+                        UPDATE reading_rollups_v1 SET revision = revision + 1
+                        WHERE {" OR ".join(conditions)};
+                    END
+                """)
 
     async def _ensure_account_schema(self, db: aiosqlite.Connection) -> None:
         await self._ensure_account_preference_schema(db)
@@ -1022,15 +1080,20 @@ class ReadingStore:
         device_serial: str | None = None,
         account_id: int | None = None,
         account_ids: list[int] | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> list[OwletReading]:
         """Return readings for summaries without materializing large raw payloads."""
 
         await self.init()
         if account_ids is not None and not account_ids:
             return []
-        latest = await self._latest_timestamp(
-            device_serial=device_serial, account_id=account_id, account_ids=account_ids
-        )
+        if hours is not None and start is None:
+            latest = await self._latest_timestamp(
+                device_serial=device_serial, account_id=account_id, account_ids=account_ids
+            )
+            if latest:
+                start = datetime.fromisoformat(latest) - timedelta(hours=hours)
         where_parts: list[str] = []
         params: list[Any] = []
         if account_id is not None:
@@ -1043,11 +1106,12 @@ class ReadingStore:
         if device_serial:
             where_parts.append("device_serial = ?")
             params.append(device_serial)
-        if latest and hours is not None:
-            latest_dt = datetime.fromisoformat(latest)
-            cutoff = latest_dt - timedelta(hours=int(hours))
+        if start is not None:
             where_parts.append("recorded_at >= ?")
-            params.append(cutoff.isoformat())
+            params.append(start.isoformat())
+        if end is not None:
+            where_parts.append("recorded_at < ?")
+            params.append(end.isoformat())
         where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
         params.append(limit)
 
@@ -1064,7 +1128,8 @@ class ReadingStore:
                        json_extract(raw_json, '$.sock_off'),
                        json_extract(raw_json, '$.SOCK_OFF.value'),
                        json_extract(raw_json, '$.alerts_mask'),
-                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging,
+                       json_extract(raw_json, '$.source')
                 FROM readings
                 {where}
                 ORDER BY recorded_at DESC
@@ -1378,6 +1443,8 @@ class ReadingStore:
         rows, total = await self._oxygen_challenge_rows(
             hours=hours, limit=limit, offset=offset, account_id=account_id, account_ids=account_ids
         )
+        if not rows:
+            return {"items": [], "total": total, "limit": limit, "offset": offset}
         analysis_hours = None if hours is None else min(24 * 365, max(int(hours) * 2, int(hours) + 24))
         readings = await self.get_analysis_readings(
             hours=analysis_hours,
@@ -1795,7 +1862,7 @@ class ReadingStore:
             oxygen_10_av=row[15],
             signal_strength=row[16],
             charging=bool(row[17]),
-            raw={},
+            raw={"source": row[18]} if isinstance(row[18], str) and row[18] else {},
         )
 
     def _row_to_notification(self, row: tuple[Any, ...]) -> NotificationEvent:
