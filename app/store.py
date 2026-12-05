@@ -277,9 +277,22 @@ class ReadingStore:
                             f" AND {row}.recorded_at < watch_until"
                         )
                     conditions.append(f"({condition})")
+                when = ""
+                trigger = f"invalidate_rhythm_{table}_{event.lower()}"
+                if table == "readings" and event == "UPDATE":
+                    await db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    trigger += "_v2"
+                    # Identical history imports still count as imports, but do not dirty rollups.
+                    columns = (
+                        "account_id", "device_serial", "recorded_at", "heart_rate",
+                        "oxygen_saturation", "battery", "movement", "sleep_state",
+                        "skin_temperature", "raw_json",
+                    )
+                    when = "WHEN " + " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
                 await db.execute(f"""
-                    CREATE TRIGGER IF NOT EXISTS invalidate_rhythm_{table}_{event.lower()}
+                    CREATE TRIGGER IF NOT EXISTS {trigger}
                     AFTER {event} ON {table}
+                    {when}
                     BEGIN
                         UPDATE rhythm_rollups SET revision = revision + 1
                         WHERE {" OR ".join(conditions)};
@@ -1432,6 +1445,8 @@ class ReadingStore:
         rows, total = await self._oxygen_challenge_rows(
             hours=hours, limit=limit, offset=offset, account_id=account_id, account_ids=account_ids
         )
+        if not rows:
+            return {"items": [], "total": total, "limit": limit, "offset": offset}
         analysis_hours = None if hours is None else min(24 * 365, max(int(hours) * 2, int(hours) + 24))
         readings = await self.get_analysis_readings(
             hours=analysis_hours,

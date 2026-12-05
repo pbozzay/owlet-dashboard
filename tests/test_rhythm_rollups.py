@@ -132,3 +132,51 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
     assert await saved.get(account_id, "30m", new_thresholds) == build_rollups(
         filtered, "30m", o2_warn=92
     )
+
+
+@pytest.mark.asyncio
+async def test_identical_history_update_does_not_invalidate_snapshot(app_bundle):
+    from app.owlet_history import HistoryMinute
+
+    _, store, _ = app_bundle
+    account = await store.create_account(email="repeat-import@example.test")
+    account_id = account["id"]
+    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
+    await store.insert_reading(
+        OwletReading(device_serial="synthetic", recorded_at=noon + timedelta(hours=1),
+                     heart_rate=110, oxygen_saturation=96, sleep_state="8"),
+        account_id=account_id,
+    )
+    def minute(oxygen):
+        return HistoryMinute(recorded_at=noon - timedelta(days=3), heart_rate=110,
+                             oxygen_saturation=oxygen, movement=0, sleep_state="8",
+                             raw={"source": "owlet_history_backfill"})
+
+    assert await store.upsert_history_minutes(account_id, "synthetic", [minute(96)]) == 1
+    rollups = RhythmRollups(store)
+    await rollups.refresh(noon + timedelta(hours=1))
+    before = await rollups.get(account_id, "30m", (90, 86))
+    assert before is not None
+
+    assert await store.upsert_history_minutes(account_id, "synthetic", [minute(96)]) == 1
+    assert await rollups.get(account_id, "30m", (90, 86)) == before
+
+    assert await store.upsert_history_minutes(account_id, "synthetic", [minute(82)]) == 1
+    assert await rollups.get(account_id, "30m", (90, 86)) is None
+    await rollups.refresh(noon + timedelta(hours=1))
+    rows = await store.get_analysis_readings(hours=336, account_id=account_id)
+    assert await rollups.get(account_id, "30m", (90, 86)) == build_rollups(rows, "30m")
+
+
+@pytest.mark.asyncio
+async def test_empty_oxygen_challenge_page_does_not_read_vitals(app_bundle, monkeypatch):
+    _, store, _ = app_bundle
+    account = await store.create_account(email="no-challenges@example.test")
+
+    async def unexpected_read(**kwargs):
+        pytest.fail("No vitals are needed when this challenge page is empty")
+
+    monkeypatch.setattr(store, "get_analysis_readings", unexpected_read)
+    assert await store.get_oxygen_challenges(hours=336, account_id=account["id"]) == {
+        "items": [], "total": 0, "limit": 100, "offset": 0,
+    }
