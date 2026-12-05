@@ -234,14 +234,14 @@ class ReadingStore:
                 """
             )
             await self._ensure_account_schema(db)
-            await self._ensure_rhythm_rollup_schema(db)
+            await self._ensure_reading_rollup_schema(db)
             await self._ensure_notification_backfill(db)
             await db.commit()
         self._schema_ready = True
 
-    async def _ensure_rhythm_rollup_schema(self, db: aiosqlite.Connection) -> None:
+    async def _ensure_reading_rollup_schema(self, db: aiosqlite.Connection) -> None:
         await db.execute("""
-            CREATE TABLE IF NOT EXISTS rhythm_rollups (
+            CREATE TABLE IF NOT EXISTS reading_rollups_v1 (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
                 revision INTEGER NOT NULL DEFAULT 0,
                 saved_revision INTEGER NOT NULL DEFAULT -1,
@@ -250,16 +250,14 @@ class ReadingStore:
                 refreshed_for TEXT,
                 covered_from TEXT,
                 covered_until TEXT,
-                warn INTEGER,
-                critical INTEGER,
                 payload TEXT
             )
         """)
         await db.execute("""
-            CREATE TRIGGER IF NOT EXISTS delete_account_rhythm_rollups
+            CREATE TRIGGER IF NOT EXISTS delete_account_reading_rollups_v1
             AFTER DELETE ON accounts
             BEGIN
-                DELETE FROM rhythm_rollups WHERE account_id = OLD.id;
+                DELETE FROM reading_rollups_v1 WHERE account_id = OLD.id;
             END
         """)
         # Catch imports and corrections even when they write directly to SQLite.
@@ -278,15 +276,14 @@ class ReadingStore:
                         )
                     conditions.append(f"({condition})")
                 when = ""
-                trigger = f"invalidate_rhythm_{table}_{event.lower()}"
+                trigger = f"invalidate_reading_rollup_v1_{table}_{event.lower()}"
                 if table == "readings" and event == "UPDATE":
-                    await db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-                    trigger += "_v2"
                     # Identical history imports still count as imports, but do not dirty rollups.
                     columns = (
                         "account_id", "device_serial", "recorded_at", "heart_rate",
                         "oxygen_saturation", "battery", "movement", "sleep_state",
-                        "skin_temperature", "raw_json",
+                        "skin_temperature", "raw_json", "signal_strength", "charging",
+                        "battery_minutes", "movement_bucket", "oxygen_10_av",
                     )
                     when = "WHEN " + " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
                 await db.execute(f"""
@@ -294,7 +291,7 @@ class ReadingStore:
                     AFTER {event} ON {table}
                     {when}
                     BEGIN
-                        UPDATE rhythm_rollups SET revision = revision + 1
+                        UPDATE reading_rollups_v1 SET revision = revision + 1
                         WHERE {" OR ".join(conditions)};
                     END
                 """)
@@ -1131,7 +1128,8 @@ class ReadingStore:
                        json_extract(raw_json, '$.sock_off'),
                        json_extract(raw_json, '$.SOCK_OFF.value'),
                        json_extract(raw_json, '$.alerts_mask'),
-                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging,
+                       json_extract(raw_json, '$.source')
                 FROM readings
                 {where}
                 ORDER BY recorded_at DESC
@@ -1864,7 +1862,7 @@ class ReadingStore:
             oxygen_10_av=row[15],
             signal_strength=row[16],
             charging=bool(row[17]),
-            raw={},
+            raw={"source": row[18]} if isinstance(row[18], str) and row[18] else {},
         )
 
     def _row_to_notification(self, row: tuple[Any, ...]) -> NotificationEvent:

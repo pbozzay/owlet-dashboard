@@ -1,178 +1,32 @@
-"""Saved, exact Rhythms rollups with a live tail."""
+"""Derive the existing Rhythms graph payload from shared reading summaries."""
 
 import asyncio
-import json
-import logging
-import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from typing import Any
 
 from app.analytics import (
-    MAX_DURATION_GAP_SECONDS,
+    AWAKE_STATE,
+    MOVEMENT_AWAKE_THRESHOLD,
+    SLEEP_STATES,
     Bucket,
+    _bucket_label,
     _bucket_start,
-    build_rollups,
-    resolve_o2_thresholds,
 )
-from app.config import account_timezone
 from app.models import OwletReading
-from app.store import ReadingStore
+from app.reading_rollup_store import LOOKAHEAD, READING_LIMIT, WINDOW, ReadingRollups, select_window
+from app.reading_rollups import ReadingStats, StatsWindow, combine_buckets, summarize_readings
 
 BUCKETS: tuple[Bucket, ...] = ("5m", "10m", "15m", "30m")
-WINDOW = timedelta(days=14)
-READING_LIMIT = 300_000
-# A reading's duration can depend on the next non-excluded reading after a
-# boundary. The extra second accounts for truncation in _duration_to_next.
-LOOKAHEAD = timedelta(seconds=MAX_DURATION_GAP_SECONDS + 1)
-logger = logging.getLogger(__name__)
 
 
-class RhythmRollups:
-    def __init__(self, store: ReadingStore):
-        self.store = store
-
-    async def run(self) -> None:
-        while True:
-            try:
-                await self.refresh(datetime.now(UTC))
-            except Exception:
-                logger.exception("Could not refresh Rhythms rollups")
-            await asyncio.sleep(60)
-
-    async def refresh(self, now: datetime) -> None:
-        """Catch up on startup, then refresh at 12:31 in each account's time zone."""
-        for account in await self.store.list_accounts():
-            prefs = account.get("dashboard_preferences") or {}
-            local_now = now.astimezone(account_timezone(prefs))
-            noon = local_now.replace(hour=12, minute=0, second=0, microsecond=0)
-            if local_now < noon + timedelta(minutes=31):
-                noon -= timedelta(days=1)
-            thresholds = resolve_o2_thresholds(prefs)
-            try:
-                await self._refresh_account(account["id"], noon.astimezone(UTC), thresholds)
-            except Exception:
-                logger.exception("Could not refresh Rhythms rollups for account %s", account["id"])
-
-    async def _refresh_account(
-        self, account_id: int, noon: datetime, thresholds: tuple[int, int]
-    ) -> None:
-        async with self.store._connect() as db:
-            db.row_factory = sqlite3.Row
-            cursor = await db.execute(
-                """
-                SELECT revision, saved_revision, refreshed_for, covered_from, covered_until, warn, critical
-                FROM rhythm_rollups WHERE account_id = ?
-                """,
-                (account_id,),
-            )
-            saved = await cursor.fetchone()
-        reusable = (
-            saved is not None
-            and saved["saved_revision"] == saved["revision"]
-            and (saved["warn"], saved["critical"]) == thresholds
-        )
-        if reusable and saved["refreshed_for"] >= noon.isoformat():
-            return
-
-        latest = await self._latest(account_id)
-        if latest is None:
-            return
-        # The schedule is local, but saved buckets use the existing UTC grid.
-        # Some zones have a 45-minute offset, so local noon can split a bucket.
-        end = _bucket_start(min(noon, latest - LOOKAHEAD), "30m")
-        start = end - WINDOW
-        start_key = start.isoformat()
-        # Register the input range before reading it. Triggers advance the
-        # revision if a concurrent import, correction or challenge changes it.
-        async with self.store._connect() as db:
-            cursor = await db.execute(
-                """
-                INSERT INTO rhythm_rollups (account_id, watch_from, watch_until)
-                SELECT id, ?, ? FROM accounts WHERE id = ?
-                ON CONFLICT(account_id) DO UPDATE SET
-                    watch_from = MIN(watch_from, excluded.watch_from),
-                    watch_until = MAX(watch_until, excluded.watch_until),
-                    revision = revision + 1,
-                    saved_revision = CASE WHEN saved_revision = revision
-                                          THEN revision + 1 ELSE saved_revision END
-                RETURNING revision, saved_revision
-                """,
-                (start_key, (end + LOOKAHEAD).isoformat(), account_id),
-            )
-            reserved = await cursor.fetchone()
-            await cursor.close()
-            await db.commit()
-        if reserved is None:
-            return
-        revision, saved_revision = reserved
-
-        payload: dict[Bucket, list[dict]] = {bucket: [] for bucket in BUCKETS}
-        scan = start
-        if reusable and saved_revision == revision == saved["revision"] + 1:
-            previous_end = datetime.fromisoformat(saved["covered_until"])
-            if saved["covered_from"] <= start_key and start <= previous_end <= end:
-                async with self.store._connect() as db:
-                    cursor = await db.execute(
-                        "SELECT payload FROM rhythm_rollups WHERE account_id = ? AND revision = ?",
-                        (account_id, revision),
-                    )
-                    previous = await cursor.fetchone()
-                if previous is None:
-                    return
-                payload = {
-                    bucket: [row for row in rows if row["bucket_start"] >= start_key]
-                    for bucket, rows in json.loads(previous[0]).items()
-                }
-                scan = previous_end
-
-        while scan < end:
-            stop = min(scan + timedelta(days=1), end)
-            stop_key = stop.isoformat()
-            rows = await self._read(account_id, scan, stop + LOOKAHEAD)
-            if rows is None:
-                return
-            for bucket in BUCKETS:
-                rollups = await asyncio.to_thread(
-                    build_rollups, rows, bucket, o2_warn=thresholds[0], o2_critical=thresholds[1]
-                )
-                payload[bucket].extend(
-                    row for row in rollups if row["bucket_start"] < stop_key
-                )
-            scan = stop
-
-        serialized = await asyncio.to_thread(json.dumps, payload, separators=(",", ":"))
-        async with self.store._connect() as db:
-            await db.execute(
-                """
-                UPDATE rhythm_rollups SET saved_revision = revision, refreshed_for = ?,
-                    covered_from = ?, covered_until = ?, watch_from = ?, watch_until = ?,
-                    warn = ?, critical = ?, payload = ?
-                WHERE account_id = ? AND revision = ?
-                """,
-                (
-                    noon.isoformat(), start_key, end.isoformat(),
-                    start_key, (end + LOOKAHEAD).isoformat(),
-                    *thresholds, serialized, account_id, revision,
-                ),
-            )
-            await db.commit()
-
+class RhythmRollups(ReadingRollups):
     async def get(
         self, account_id: int, bucket: Bucket, thresholds: tuple[int, int]
     ) -> list[dict] | None:
-        """Return saved history plus live edges, or None to use the normal API path."""
-        async with self.store._connect() as db:
-            cursor = await db.execute(
-                """
-                SELECT covered_from, covered_until, revision, json_extract(payload, ?)
-                FROM rhythm_rollups
-                WHERE account_id = ? AND saved_revision = revision AND warn = ? AND critical = ?
-                """,
-                (f'$."{bucket}"', account_id, *thresholds),
-            )
-            saved = await cursor.fetchone()
+        """Render the legacy Rhythms payload from shared stats and raw live edges."""
+        saved = await self._snapshot(account_id)
         if saved is None:
             return None
-
         latest = await self._latest(account_id)
         if latest is None:
             return None
@@ -181,25 +35,21 @@ class RhythmRollups:
         if start.isoformat() < covered_from or start.isoformat() >= covered_until:
             return None
         end = datetime.fromisoformat(covered_until)
-        first_bucket = _bucket_start(start, bucket)
-        first_complete = first_bucket
-        rollups: list[dict] = []
-        if first_bucket != start:
+        first_complete = _bucket_start(start, bucket)
+        if first_complete != start:
             first_complete += timedelta(minutes=int(bucket.removesuffix("m")))
-            first_complete_key = first_complete.isoformat()
+        intervals = await self.store.get_oxygen_challenge_intervals(account_id=account_id)
+        edge = []
+        if first_complete != start:
             edge = await self._read(account_id, start, first_complete + LOOKAHEAD)
             if edge is None:
                 return None
-            rollups.extend(
-                row for row in build_rollups(edge, bucket, o2_warn=thresholds[0], o2_critical=thresholds[1])
-                if row["bucket_start"] < first_complete_key
-            )
         tail = await self._read(account_id, end)
         if tail is None:
             return None
 
         async with self.store._connect() as db:
-            # Keep the existing cap on raw readings for unusually dense accounts.
+            # Preserve the raw endpoint's cap for unusually dense accounts.
             cursor = await db.execute(
                 "SELECT 1 FROM readings WHERE account_id = ? AND recorded_at >= ? LIMIT 1 OFFSET ?",
                 (account_id, start.isoformat(), READING_LIMIT),
@@ -207,31 +57,118 @@ class RhythmRollups:
             if await cursor.fetchone() is not None:
                 return None
             cursor = await db.execute(
-                "SELECT revision FROM rhythm_rollups WHERE account_id = ?", (account_id,)
+                "SELECT revision FROM reading_rollups_v1 WHERE account_id = ?", (account_id,)
             )
             if await cursor.fetchone() != (revision,):
                 return None
 
-        first_complete_key = first_complete.isoformat()
-        rollups.extend(row for row in json.loads(payload) if row["bucket_start"] >= first_complete_key)
-        rollups.extend(await asyncio.to_thread(
-            build_rollups, tail, bucket, o2_warn=thresholds[0], o2_critical=thresholds[1]
-        ))
-        return rollups
-
-    async def _latest(self, account_id: int) -> datetime | None:
-        value = await self.store._latest_timestamp(account_id=account_id)
-        latest = datetime.fromisoformat(value) if value else None
-        if latest is not None and latest.utcoffset() == timedelta(0):
-            return latest
-        return None
-
-    async def _read(
-        self, account_id: int, start: datetime, end: datetime | None = None
-    ) -> list[OwletReading] | None:
-        rows = await self.store.get_analysis_readings(
-            hours=None, start=start, end=end, limit=READING_LIMIT + 1, account_id=account_id
+        return await asyncio.to_thread(
+            _render,
+            payload,
+            first_complete.isoformat(),
+            covered_until,
+            edge,
+            tail,
+            intervals,
+            bucket,
+            thresholds,
         )
-        if len(rows) > READING_LIMIT or any(row.recorded_at.utcoffset() != timedelta(0) for row in rows):
-            return None
-        return await self.store.exclude_challenge_readings(rows, account_id=account_id)
+
+
+def _render(
+    payload: str,
+    first: str,
+    last: str,
+    edge: list[OwletReading],
+    tail: list[OwletReading],
+    intervals: list[tuple[datetime, datetime]],
+    bucket: Bucket,
+    thresholds: tuple[int, int],
+) -> list[dict] | None:
+    stats = select_window(payload, first, last)
+    if stats is None:
+        return None
+    stats.update(
+        (key, parts) for key, parts in summarize_readings(edge, intervals).items() if key < first
+    )
+    stats.update(summarize_readings(tail, intervals))
+    return render_rhythms(stats, bucket, thresholds)
+
+
+def _avg(stat: ReadingStats, name: str) -> float | None:
+    value = stat.mean(name)
+    return None if value is None else round(value, 2)
+
+
+def _device_avg(valid: ReadingStats, offline: ReadingStats, name: str) -> float | None:
+    a = valid.measures.get(name, [0, 0])
+    b = offline.measures.get(name, [0, 0])
+    count = a[0] + b[0]
+    return round((a[1] + b[1]) / count, 2) if count else None
+
+
+def _extremum(valid: ReadingStats, name: str, index: int) -> float | None:
+    measure = valid.measures.get(name)
+    return None if measure is None else float(measure[index])
+
+
+def _sleep(valid: ReadingStats, state: str) -> int:
+    return valid.sleep.get(state, [0, 0])[1]
+
+
+
+def render_rhythms(
+    window: StatsWindow, bucket: Bucket, thresholds: tuple[int, int]
+) -> list[dict[str, Any]]:
+    """Legacy chart contract. The saved layer does not use these thresholds or labels."""
+    rows = []
+    for key, parts in sorted(combine_buckets(window, int(bucket.removesuffix("m"))).items()):
+        valid, offline = ReadingStats(), ReadingStats()
+        for (_, is_offline, challenge), stat in parts.items():
+            if not challenge:
+                (offline if is_offline else valid).merge(stat)
+        if not valid.samples and not offline.samples:
+            continue
+
+        moving = [
+            counts
+            for value, counts in valid.distributions.get("movement", {}).items()
+            if value >= MOVEMENT_AWAKE_THRESHOLD
+        ]
+        rows.append(
+            {
+                "bucket": bucket,
+                "bucket_start": key,
+                "bucket_label": _bucket_label(datetime.fromisoformat(key), bucket),
+                "samples": valid.samples,
+                "total_samples": valid.samples + offline.samples,
+                "offline_samples": offline.samples,
+                "offline_seconds": offline.routine_seconds,
+                "avg_battery": _device_avg(valid, offline, "battery"),
+                "avg_signal_strength": _device_avg(valid, offline, "signal_strength"),
+                "avg_heart_rate": _avg(valid, "heart_rate"),
+                "avg_oxygen_saturation": _avg(valid, "oxygen_saturation"),
+                "min_oxygen_saturation": _extremum(valid, "oxygen_saturation", 2),
+                "low_oxygen_seconds": valid.seconds_below(
+                    "oxygen_saturation", thresholds[0], routine=True
+                ),
+                "critical_oxygen_seconds": valid.seconds_below(
+                    "oxygen_saturation", thresholds[1], routine=True
+                ),
+                "avg_movement": _avg(valid, "movement"),
+                "max_movement": _extremum(valid, "movement", 3),
+                "avg_skin_temperature": _avg(valid, "positive_skin_temperature"),
+                "min_skin_temperature": _extremum(valid, "positive_skin_temperature", 2),
+                "max_skin_temperature": _extremum(valid, "positive_skin_temperature", 3),
+                "movement_seconds": sum(x[2] for x in moving),
+                "movement_samples": sum(x[0] for x in moving),
+                "movement_awake_threshold": MOVEMENT_AWAKE_THRESHOLD,
+                "sleep_seconds": sum(_sleep(valid, s) for s in SLEEP_STATES),
+                "light_sleep_seconds": _sleep(valid, "8"),
+                "deep_sleep_seconds": _sleep(valid, "15"),
+                "awake_seconds": _sleep(valid, AWAKE_STATE),
+                "duration_seconds": valid.routine_seconds,
+                "total_duration_seconds": valid.routine_seconds + offline.routine_seconds,
+            }
+        )
+    return rows

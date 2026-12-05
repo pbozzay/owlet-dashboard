@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -25,7 +26,7 @@ async def test_rhythm_refresh_uses_account_timezones(app_bundle, monkeypatch):
     rollups = RhythmRollups(store)
     cutoffs = {}
 
-    async def capture_cutoff(account_id, noon, thresholds):
+    async def capture_cutoff(account_id, noon):
         cutoffs[account_id] = noon
 
     monkeypatch.setattr(rollups, "_refresh_account", capture_cutoff)
@@ -96,17 +97,24 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
     await insert(latest + timedelta(seconds=5))
     assert await saved.get(account_id, "30m", thresholds) is not None
 
-    # An old correction and a settings change both require a rebuild.
+    # Old corrections invalidate the snapshot; thresholds are only a read-time choice.
     await insert(noon - timedelta(seconds=5), oxygen=87)
     assert await saved.get(account_id, "30m", thresholds) is None
     await store.update_account_preferences(account_id, dashboard_preferences={"o2_warn_threshold": 92})
     await saved.refresh(scheduled)
     new_thresholds = (92, thresholds[1])
-    assert await saved.get(account_id, "30m", thresholds) is None
     readings = await store.get_analysis_readings(hours=336, account_id=account_id)
     assert await saved.get(account_id, "30m", new_thresholds) == build_rollups(
         readings, "30m", o2_warn=92
     )
+
+    # A settings change by itself must not scan the raw historical window.
+    with monkeypatch.context() as unchanged:
+        async def unexpected_read(**kwargs):
+            pytest.fail("threshold changes must not invalidate historical stats")
+        unchanged.setattr(store, "get_analysis_readings", unexpected_read)
+        await saved.refresh(scheduled)
+    assert await saved.get(account_id, "30m", thresholds) == build_rollups(readings, "30m")
 
     await insert(latest + timedelta(days=1))
     original = store.get_analysis_readings
@@ -180,3 +188,77 @@ async def test_empty_oxygen_challenge_page_does_not_read_vitals(app_bundle, monk
     assert await store.get_oxygen_challenges(hours=336, account_id=account["id"]) == {
         "items": [], "total": 0, "limit": 100, "offset": 0,
     }
+
+
+@pytest.mark.asyncio
+async def test_rollup_first_load_and_refresh_with_concurrent_collection(app_bundle, monkeypatch):
+    app, store, auth = app_bundle
+    user, session = await make_user(auth, "collecting@example.test")
+    account = await store.create_account(email="collector-sock@example.test", user_id=user["id"])
+    account_id = account["id"]
+    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
+    refresh_at = noon + timedelta(hours=1)
+    latest = refresh_at - timedelta(seconds=10)
+    saved = RhythmRollups(store)
+
+    async def insert(when, oxy=96):
+        await store.insert_reading(
+            OwletReading(device_serial="synthetic", recorded_at=when, heart_rate=120,
+                         oxygen_saturation=oxy, sleep_state="8"),
+            account_id=account_id,
+        )
+
+    async def expected(bucket):
+        rows = await store.get_analysis_readings(hours=336, account_id=account_id)
+        return build_rollups(rows, bucket)
+
+    for timestamp in (noon - timedelta(days=1), noon - timedelta(seconds=5), noon, latest):
+        await insert(timestamp)
+
+    uncached = await expected("5m")
+    assert await saved.get(account_id, "5m", (90, 86)) is None
+    with client_for(app, session) as client:
+        response = client.get("/api/rollups", params={"bucket": "5m", "hours": 336,
+                                                       "account": account_id})
+        assert response.status_code == 200
+        assert response.json()["rollups"] == uncached
+
+    original = saved._read
+
+    async def overlap(refresh_time, *writes):
+        captured = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def read(account_id, start, end=None):
+            rows = await original(account_id, start, end)
+            captured.set()
+            await resume.wait()
+            return rows
+
+        with monkeypatch.context() as race:
+            race.setattr(saved, "_read", read)
+            task = asyncio.create_task(saved.refresh(refresh_time))
+            try:
+                await asyncio.wait_for(captured.wait(), timeout=5)
+                for when, oxygen in writes:
+                    await asyncio.wait_for(insert(when, oxygen), timeout=5)
+            finally:
+                resume.set()
+                await task
+
+    # Collection can continue while the initial snapshot is building, and the
+    # new below-threshold readings appear in the raw tail using the same rules.
+    await overlap(refresh_at, (latest + timedelta(seconds=5), 84), (refresh_at, 96))
+    for bucket in BUCKETS:
+        assert await saved.get(account_id, bucket, (90, 86)) == await expected(bucket)
+
+    tomorrow = refresh_at + timedelta(days=1)
+    await insert(tomorrow - timedelta(seconds=10))
+    # A normal tail write doesn't invalidate the range, but a late reading in
+    # the new snapshot range must reject the in-progress publish.
+    await overlap(tomorrow, (tomorrow - timedelta(seconds=5), 87),
+                  (noon + timedelta(hours=2), 82))
+    assert await saved.get(account_id, "5m", (90, 86)) is None
+    await saved.refresh(tomorrow)
+    for bucket in BUCKETS:
+        assert await saved.get(account_id, bucket, (90, 86)) == await expected(bucket)
