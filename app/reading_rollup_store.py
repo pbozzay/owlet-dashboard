@@ -63,15 +63,20 @@ class ReadingRollups:
             )
             saved = await cursor.fetchone()
         reusable = saved is not None and saved["saved_revision"] == saved["revision"]
-        if reusable and saved["refreshed_for"] >= noon.isoformat():
-            return
-
         latest = await self._latest(account_id)
         if latest is None:
             return
         # The schedule is local, but saved buckets use the existing UTC grid.
         # Some zones have a 45-minute offset, so local noon can split a bucket.
         end = _bucket_start(min(noon, latest - LOOKAHEAD), "30m")
+        # Today's job may have run before the collector or history sync caught
+        # up. Skip only if the saved snapshot already covers the current target.
+        if (
+            reusable
+            and saved["refreshed_for"] >= noon.isoformat()
+            and saved["covered_until"] == end.isoformat()
+        ):
+            return
         start = end - WINDOW
         start_key = start.isoformat()
         # Register the input range before reading it. Triggers advance the

@@ -262,3 +262,53 @@ async def test_rollup_first_load_and_refresh_with_concurrent_collection(app_bund
     await saved.refresh(tomorrow)
     for bucket in BUCKETS:
         assert await saved.get(account_id, bucket, (90, 86)) == await expected(bucket)
+
+
+@pytest.mark.asyncio
+async def test_refresh_catches_up_same_day_after_collection_resumes(app_bundle, monkeypatch):
+    _, store, _ = app_bundle
+    account = await store.create_account(email="resumed@example.test")
+    account_id = account["id"]
+    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
+    now = noon + timedelta(hours=1)
+    service = RhythmRollups(store)
+
+    async def insert(at, oxygen=96):
+        await store.insert_reading(
+            OwletReading(
+                device_serial="synthetic", recorded_at=at,
+                heart_rate=115, oxygen_saturation=oxygen, sleep_state="8",
+            ),
+            account_id=account_id,
+        )
+
+    await insert(now - timedelta(days=20))
+    await service.refresh(now)
+    stale = await service._snapshot(account_id)
+    assert stale is not None and stale[1] < (noon - timedelta(days=14)).isoformat()
+
+    # Late history and then normal collection land outside the stale
+    # snapshot's watched range. They don't invalidate it via SQLite triggers.
+    await insert(noon - timedelta(days=1), 85)
+    await insert(noon - timedelta(days=1) + timedelta(seconds=5))
+    await insert(now)
+    assert await service._snapshot(account_id) == stale
+    assert await service.get(account_id, "30m", (90, 86)) is None
+
+    await service.refresh(now + timedelta(minutes=1))
+    current = await service._snapshot(account_id)
+    assert current is not None and current[1] == noon.isoformat()
+    readings = await store.get_analysis_readings(hours=336, account_id=account_id)
+    for bucket in BUCKETS:
+        assert await service.get(account_id, bucket, (90, 86)) == build_rollups(readings, bucket)
+
+    # A stable cutoff does not rescan old data every minute, even as live
+    # readings continue to arrive.
+    await insert(now + timedelta(minutes=2))
+
+    async def no_rescan(*args, **kwargs):
+        pytest.fail("A current snapshot must not rescan history")
+
+    monkeypatch.setattr(service, "_read", no_rescan)
+    await service.refresh(now + timedelta(minutes=2))
+    assert await service._snapshot(account_id) == current
