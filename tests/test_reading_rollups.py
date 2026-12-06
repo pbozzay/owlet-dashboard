@@ -117,6 +117,6 @@ async def test_persisted_window_is_generic_and_scoped(app_bundle):
     assert (
         await read(account["id"], base + timedelta(seconds=2), base + timedelta(minutes=5)) is None
     )
-    assert await read(account["id"], base + timedelta(hours=1), base + timedelta(hours=2)) == {}
+    assert await read(account["id"], base + timedelta(hours=1), base + timedelta(hours=1, minutes=25)) == {}
     await reopened.insert_reading(sample(start, 85), account_id=account["id"])
     assert await read(account["id"], base, base + timedelta(minutes=5)) is None

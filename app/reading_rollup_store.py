@@ -20,6 +20,8 @@ from app.store import ReadingStore
 
 WINDOW = timedelta(days=14)
 READING_LIMIT = 300_000
+DAILY_REFRESH_HOUR = 11
+TARGET_LAG = timedelta(minutes=30)
 # A reading's duration can depend on the next non-excluded reading after a
 # boundary. The extra second accounts for truncation in _duration_to_next.
 LOOKAHEAD = timedelta(seconds=MAX_DURATION_GAP_SECONDS + 1)
@@ -39,19 +41,20 @@ class ReadingRollups:
             await asyncio.sleep(60)
 
     async def refresh(self, now: datetime) -> None:
-        """Catch up on startup, then refresh at 12:31 in each account's time zone."""
+        """Catch up on startup, then refresh at 11:00 in each account's time zone."""
         for account in await self.store.list_accounts():
             prefs = account.get("dashboard_preferences") or {}
             local_now = now.astimezone(account_timezone(prefs))
-            noon = local_now.replace(hour=12, minute=0, second=0, microsecond=0)
-            if local_now < noon + timedelta(minutes=31):
-                noon -= timedelta(days=1)
+            refresh_at = local_now.replace(hour=DAILY_REFRESH_HOUR, minute=0, second=0, microsecond=0)
+            if local_now < refresh_at:
+                refresh_at -= timedelta(days=1)
+            cutoff = (refresh_at - TARGET_LAG).astimezone(UTC)
             try:
-                await self._refresh_account(account["id"], noon.astimezone(UTC))
+                await self._refresh_account(account["id"], cutoff)
             except Exception:
                 logger.exception("Could not refresh reading rollups for account %s", account["id"])
 
-    async def _refresh_account(self, account_id: int, noon: datetime) -> None:
+    async def _refresh_account(self, account_id: int, cutoff: datetime) -> None:
         async with self.store._connect() as db:
             db.row_factory = sqlite3.Row
             cursor = await db.execute(
@@ -67,13 +70,13 @@ class ReadingRollups:
         if latest is None:
             return
         # The schedule is local, but saved buckets use the existing UTC grid.
-        # Some zones have a 45-minute offset, so local noon can split a bucket.
-        end = _bucket_start(min(noon, latest - LOOKAHEAD), "30m")
+        # Some zones have a 45-minute offset, so the local cutoff can split a bucket.
+        end = _bucket_start(min(cutoff, latest - LOOKAHEAD), "30m")
         # Today's job may have run before the collector or history sync caught
         # up. Skip only if the saved snapshot already covers the current target.
         if (
             reusable
-            and saved["refreshed_for"] >= noon.isoformat()
+            and saved["refreshed_for"] >= cutoff.isoformat()
             and saved["covered_until"] == end.isoformat()
         ):
             return
@@ -142,7 +145,7 @@ class ReadingRollups:
                 WHERE account_id = ? AND revision = ?
                 """,
                 (
-                    noon.isoformat(),
+                    cutoff.isoformat(),
                     start_key,
                     end.isoformat(),
                     start_key,

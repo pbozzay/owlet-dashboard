@@ -26,19 +26,26 @@ async def test_rhythm_refresh_uses_account_timezones(app_bundle, monkeypatch):
     rollups = RhythmRollups(store)
     cutoffs = {}
 
-    async def capture_cutoff(account_id, noon):
-        cutoffs[account_id] = noon
+    async def capture_cutoff(account_id, cutoff):
+        cutoffs[account_id] = cutoff
 
     monkeypatch.setattr(rollups, "_refresh_account", capture_cutoff)
+    # Before the 11 a.m. local refresh, retain yesterday's cutoff.
     # New York jumps from UTC-5 to UTC-4 on this day.
-    await rollups.refresh(datetime(2026, 3, 8, 16, 30, tzinfo=UTC))
+    await rollups.refresh(datetime(2026, 3, 8, 14, 59, 59, tzinfo=UTC))
     assert cutoffs == {
-        eastern["id"]: datetime(2026, 3, 7, 17, tzinfo=UTC),
-        offset["id"]: datetime(2026, 3, 8, 6, 15, tzinfo=UTC),
-        utc["id"]: datetime(2026, 3, 8, 12, tzinfo=UTC),
+        eastern["id"]: datetime(2026, 3, 7, 15, 30, tzinfo=UTC),
+        offset["id"]: datetime(2026, 3, 8, 4, 45, tzinfo=UTC),
+        utc["id"]: datetime(2026, 3, 8, 10, 30, tzinfo=UTC),
     }
-    await rollups.refresh(datetime(2026, 3, 8, 16, 31, tzinfo=UTC))
-    assert cutoffs[eastern["id"]] == datetime(2026, 3, 8, 16, tzinfo=UTC)
+    await rollups.refresh(datetime(2026, 3, 8, 15, tzinfo=UTC))
+    assert cutoffs[eastern["id"]] == datetime(2026, 3, 8, 14, 30, tzinfo=UTC)
+
+    # UTC+05:45 passes 11 a.m. local at 05:15 UTC, not at a UTC hour boundary.
+    await rollups.refresh(datetime(2026, 3, 8, 5, 14, 59, tzinfo=UTC))
+    assert cutoffs[offset["id"]] == datetime(2026, 3, 7, 4, 45, tzinfo=UTC)
+    await rollups.refresh(datetime(2026, 3, 8, 5, 15, tzinfo=UTC))
+    assert cutoffs[offset["id"]] == datetime(2026, 3, 8, 4, 45, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -48,8 +55,8 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
     account = await store.create_account(email="sock@example.test", user_id=user["id"])
     other = await store.create_account(email="other@example.test", user_id=user["id"])
     account_id = account["id"]
-    scheduled = datetime(2026, 11, 25, 12, 31, tzinfo=UTC)
-    noon = scheduled.replace(minute=0)
+    scheduled = datetime(2026, 11, 25, 11, 1, tzinfo=UTC)
+    cutoff = scheduled - timedelta(minutes=31)
     latest = scheduled + timedelta(hours=3, seconds=11)
     start = latest - timedelta(days=14)
 
@@ -62,11 +69,11 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
 
     for when in (
         start - timedelta(seconds=5), start, start + timedelta(seconds=5),
-        start + timedelta(minutes=15), noon - timedelta(seconds=5),
-        noon, noon + timedelta(seconds=5), latest,
+        start + timedelta(minutes=15), cutoff - timedelta(seconds=5),
+        cutoff, cutoff + timedelta(seconds=5), latest,
     ):
         await insert(when)
-    await insert(noon - timedelta(seconds=10), oxygen=70, owner=other["id"])
+    await insert(cutoff - timedelta(seconds=10), oxygen=70, owner=other["id"])
 
     thresholds = resolve_o2_thresholds(None)
     saved = RhythmRollups(store)
@@ -98,7 +105,7 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
     assert await saved.get(account_id, "30m", thresholds) is not None
 
     # Old corrections invalidate the snapshot; thresholds are only a read-time choice.
-    await insert(noon - timedelta(seconds=5), oxygen=87)
+    await insert(cutoff - timedelta(seconds=5), oxygen=87)
     assert await saved.get(account_id, "30m", thresholds) is None
     await store.update_account_preferences(account_id, dashboard_preferences={"o2_warn_threshold": 92})
     await saved.refresh(scheduled)
@@ -120,7 +127,7 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
     original = store.get_analysis_readings
 
     async def read_new_history(**kwargs):
-        assert kwargs["start"] >= noon
+        assert kwargs["start"] >= cutoff
         return await original(**kwargs)
 
     with monkeypatch.context() as incremental:
@@ -132,7 +139,7 @@ async def test_rhythm_rollups_match_live_api_across_boundaries_and_refresh(app_b
         readings, "30m", o2_warn=92
     )
 
-    await store.create_oxygen_challenge(start_time=noon, end_time=noon + timedelta(seconds=10),
+    await store.create_oxygen_challenge(start_time=cutoff, end_time=cutoff + timedelta(seconds=10),
                                        account_id=account_id)
     assert await saved.get(account_id, "30m", new_thresholds) is None
     await saved.refresh(scheduled + timedelta(days=1))
@@ -149,20 +156,20 @@ async def test_identical_history_update_does_not_invalidate_snapshot(app_bundle)
     _, store, _ = app_bundle
     account = await store.create_account(email="repeat-import@example.test")
     account_id = account["id"]
-    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
+    cutoff = datetime(2026, 12, 5, 10, 30, tzinfo=UTC)
     await store.insert_reading(
-        OwletReading(device_serial="synthetic", recorded_at=noon + timedelta(hours=1),
+        OwletReading(device_serial="synthetic", recorded_at=cutoff + timedelta(hours=1),
                      heart_rate=110, oxygen_saturation=96, sleep_state="8"),
         account_id=account_id,
     )
     def minute(oxygen):
-        return HistoryMinute(recorded_at=noon - timedelta(days=3), heart_rate=110,
+        return HistoryMinute(recorded_at=cutoff - timedelta(days=3), heart_rate=110,
                              oxygen_saturation=oxygen, movement=0, sleep_state="8",
                              raw={"source": "owlet_history_backfill"})
 
     assert await store.upsert_history_minutes(account_id, "synthetic", [minute(96)]) == 1
     rollups = RhythmRollups(store)
-    await rollups.refresh(noon + timedelta(hours=1))
+    await rollups.refresh(cutoff + timedelta(hours=1))
     before = await rollups.get(account_id, "30m", (90, 86))
     assert before is not None
 
@@ -171,7 +178,7 @@ async def test_identical_history_update_does_not_invalidate_snapshot(app_bundle)
 
     assert await store.upsert_history_minutes(account_id, "synthetic", [minute(82)]) == 1
     assert await rollups.get(account_id, "30m", (90, 86)) is None
-    await rollups.refresh(noon + timedelta(hours=1))
+    await rollups.refresh(cutoff + timedelta(hours=1))
     rows = await store.get_analysis_readings(hours=336, account_id=account_id)
     assert await rollups.get(account_id, "30m", (90, 86)) == build_rollups(rows, "30m")
 
@@ -196,8 +203,8 @@ async def test_rollup_first_load_and_refresh_with_concurrent_collection(app_bund
     user, session = await make_user(auth, "collecting@example.test")
     account = await store.create_account(email="collector-sock@example.test", user_id=user["id"])
     account_id = account["id"]
-    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
-    refresh_at = noon + timedelta(hours=1)
+    cutoff = datetime(2026, 12, 5, 10, 30, tzinfo=UTC)
+    refresh_at = cutoff + timedelta(hours=1)
     latest = refresh_at - timedelta(seconds=10)
     saved = RhythmRollups(store)
 
@@ -212,7 +219,7 @@ async def test_rollup_first_load_and_refresh_with_concurrent_collection(app_bund
         rows = await store.get_analysis_readings(hours=336, account_id=account_id)
         return build_rollups(rows, bucket)
 
-    for timestamp in (noon - timedelta(days=1), noon - timedelta(seconds=5), noon, latest):
+    for timestamp in (cutoff - timedelta(days=1), cutoff - timedelta(seconds=5), cutoff, latest):
         await insert(timestamp)
 
     uncached = await expected("5m")
@@ -257,7 +264,7 @@ async def test_rollup_first_load_and_refresh_with_concurrent_collection(app_bund
     # A normal tail write doesn't invalidate the range, but a late reading in
     # the new snapshot range must reject the in-progress publish.
     await overlap(tomorrow, (tomorrow - timedelta(seconds=5), 87),
-                  (noon + timedelta(hours=2), 82))
+                  (cutoff + timedelta(hours=2), 82))
     assert await saved.get(account_id, "5m", (90, 86)) is None
     await saved.refresh(tomorrow)
     for bucket in BUCKETS:
@@ -269,8 +276,8 @@ async def test_refresh_catches_up_same_day_after_collection_resumes(app_bundle, 
     _, store, _ = app_bundle
     account = await store.create_account(email="resumed@example.test")
     account_id = account["id"]
-    noon = datetime(2026, 12, 5, 12, tzinfo=UTC)
-    now = noon + timedelta(hours=1)
+    cutoff = datetime(2026, 12, 5, 10, 30, tzinfo=UTC)
+    now = cutoff + timedelta(hours=1)
     service = RhythmRollups(store)
 
     async def insert(at, oxygen=96):
@@ -285,19 +292,19 @@ async def test_refresh_catches_up_same_day_after_collection_resumes(app_bundle, 
     await insert(now - timedelta(days=20))
     await service.refresh(now)
     stale = await service._snapshot(account_id)
-    assert stale is not None and stale[1] < (noon - timedelta(days=14)).isoformat()
+    assert stale is not None and stale[1] < (cutoff - timedelta(days=14)).isoformat()
 
     # Late history and then normal collection land outside the stale
     # snapshot's watched range. They don't invalidate it via SQLite triggers.
-    await insert(noon - timedelta(days=1), 85)
-    await insert(noon - timedelta(days=1) + timedelta(seconds=5))
+    await insert(cutoff - timedelta(days=1), 85)
+    await insert(cutoff - timedelta(days=1) + timedelta(seconds=5))
     await insert(now)
     assert await service._snapshot(account_id) == stale
     assert await service.get(account_id, "30m", (90, 86)) is None
 
     await service.refresh(now + timedelta(minutes=1))
     current = await service._snapshot(account_id)
-    assert current is not None and current[1] == noon.isoformat()
+    assert current is not None and current[1] == cutoff.isoformat()
     readings = await store.get_analysis_readings(hours=336, account_id=account_id)
     for bucket in BUCKETS:
         assert await service.get(account_id, bucket, (90, 86)) == build_rollups(readings, bucket)
@@ -312,3 +319,39 @@ async def test_refresh_catches_up_same_day_after_collection_resumes(app_bundle, 
     monkeypatch.setattr(service, "_read", no_rescan)
     await service.refresh(now + timedelta(minutes=2))
     assert await service._snapshot(account_id) == current
+
+
+@pytest.mark.asyncio
+async def test_11_am_refresh_keeps_raw_tail_until_lookahead_is_available(app_bundle):
+    _, store, _ = app_bundle
+    account = await store.create_account(email="refresh-boundary@example.test")
+    account_id = account["id"]
+    at = datetime(2026, 12, 5, 11, tzinfo=UTC)
+    cutoff = at - timedelta(minutes=30)
+    service = RhythmRollups(store)
+
+    async def insert(when, oxygen=96):
+        await store.insert_reading(
+            OwletReading(
+                recorded_at=when, device_serial="synthetic",
+                heart_rate=110, oxygen_saturation=oxygen, sleep_state="8",
+            ),
+            account_id,
+        )
+
+    await insert(cutoff - timedelta(seconds=5), 84)
+    await insert(cutoff + timedelta(seconds=5))
+    await insert(at)
+    await service.refresh(at)
+    first = await service._snapshot(account_id)
+    assert first is not None and first[1] == (cutoff - timedelta(minutes=30)).isoformat()
+
+    await insert(at + timedelta(seconds=5))
+    await service.refresh(at + timedelta(minutes=1))
+    advanced = await service._snapshot(account_id)
+    assert advanced is not None and advanced[1] == cutoff.isoformat()
+    rows = await store.get_analysis_readings(hours=336, account_id=account_id)
+    for bucket in BUCKETS:
+        result = await service.get(account_id, bucket, (90, 86))
+        assert result == build_rollups(rows, bucket)
+        assert sum(row["critical_oxygen_seconds"] for row in result) == 10

@@ -37,6 +37,11 @@ interval returns `None`. Read raw data for partial windows, a device-specific
 duration calculation, exact episode boundaries, or missing coverage. Imported
 averages cannot reconstruct dips absent from the source data.
 
+The daily refresh becomes due at 11 a.m. in the account's time zone. It
+targets 10:30 a.m. local, aligned down to the UTC half-hour grid. When the
+latest reading does not yet provide the full duration lookahead, the job
+uses an earlier safe cutoff and catches up on a later tick.
+
 Rhythms adds the live tail and partial leading bucket from raw readings and
 derives the existing graph fields at request time. Changes to chart thresholds
 do not invalidate the summary. Historical corrections and challenge changes
