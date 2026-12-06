@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.config import account_timezone
 from app.models import OwletReading
 from app.owlet_client import OwletClient
 from app.owlet_profiles import sync_profiles
@@ -22,21 +22,6 @@ TokenSnapshot = Callable[[], dict[str, Any]]
 
 class HistoryJob(Protocol):
     async def run_once(self) -> int: ...
-
-
-def _account_tz(prefs: dict[str, Any]) -> tzinfo:
-    """The family's local time: an explicit IANA zone wins (DST-proof); else
-    the browser-synced UTC offset; else UTC."""
-    name = prefs.get("timezone")
-    if isinstance(name, str) and name:
-        try:
-            return ZoneInfo(name)
-        except (KeyError, ValueError, ZoneInfoNotFoundError):
-            pass
-    offset = prefs.get("tz_offset_minutes")
-    if isinstance(offset, (int, float)):
-        return timezone(timedelta(minutes=int(offset)))
-    return timezone.utc
 
 
 def _parse_clock(value: Any) -> tuple[int, int] | None:
@@ -230,7 +215,7 @@ class Poller:
         report_time = _parse_clock(prefs.get("readiness_report_time"))
         if report_time is None:
             return
-        now_local = datetime.now(_account_tz(prefs))
+        now_local = datetime.now(account_timezone(prefs))
         fire_local = now_local.replace(
             hour=report_time[0], minute=report_time[1], second=0, microsecond=0
         )
