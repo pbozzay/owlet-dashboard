@@ -75,6 +75,21 @@ Missing, stale, or historical readings are not shown as current vitals. The
 notification strip is supplementary and does not add a new alarm, sound, or
 delivery path. Keep using the Owlet app and base station.
 
+## Windows notification area
+
+Closing the desktop window keeps it running in the Windows tray by default.
+The first close-to-tray shows a Windows notification. Right-click the tray
+icon to **Open Owlet Dashboard**, turn off **Keep running when closed**, or
+**Quit Owlet Dashboard**. Quit stops the local collector if the app owns it.
+There is no auto-start at sign-in.
+
+While hidden, the native app checks new dashboard alerts for the selected
+account (or the sole connected account), using the existing signed-in session.
+This does not depend on a hidden WebView timer. Stale or already-read alerts
+are not replayed. Closing does not change your alert settings or make
+notifications available while Windows is asleep, signed out, or offline.
+Owlet's own alerting remains separate.
+
 ## Build on macOS
 
 On an Apple Silicon Mac with the Xcode command-line tools, Rust, Python 3.12,

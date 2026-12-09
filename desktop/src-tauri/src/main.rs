@@ -13,6 +13,9 @@ use tauri::Manager;
 use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
+#[cfg(windows)]
+mod windows_tray;
+
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 const MINI_PATH: &str = "/desktop/mini/player";
 const MINI_LEGACY_PATH: &str = "/desktop/mini";
@@ -232,22 +235,23 @@ fn set_app_user_model_id(identifier: &str) {
 #[tauri::command]
 fn show_native_toast(app: tauri::AppHandle, title: String, body: String) {
     #[cfg(windows)]
-    {
-        let app_id = app.config().identifier.clone();
-        std::thread::spawn(move || {
-            use tauri_winrt_notification::{Duration, Toast};
-            let result = Toast::new(&app_id)
-                .title(&title)
-                .text1(&body)
-                .duration(Duration::Short)
-                .show();
-            if let Err(err) = result {
-                log_line(&format!("toast failed: {err:?}"));
-            }
-        });
+    if !windows_tray::is_hidden(&app) {
+        windows_toast(&app, title, body, "dashboard alert");
     }
     #[cfg(not(windows))]
     let _ = (app, title, body);
+}
+
+#[cfg(windows)]
+fn windows_toast(app: &tauri::AppHandle, title: String, body: String, reason: &'static str) {
+    let app_id = app.config().identifier.clone();
+    std::thread::spawn(move || {
+        use tauri_winrt_notification::{Duration, Toast};
+        match Toast::new(&app_id).title(&title).text1(&body).duration(Duration::Short).show() {
+            Ok(()) => log_line(&format!("Windows toast delivered to the OS: {reason}")),
+            Err(err) => log_line(&format!("Windows toast failed ({reason}): {err:?}")),
+        }
+    });
 }
 
 /// Show a short message in the window without a dialog plugin — a plain alert
@@ -324,7 +328,10 @@ async fn run_update(app: tauri::AppHandle, silent: bool) {
 
 fn main() {
     log_line("--- app start ---");
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(windows_tray::TrayState::default());
+    let app = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![show_native_toast])
@@ -348,6 +355,10 @@ fn main() {
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
+            #[cfg(windows)]
+            if windows_tray::menu(app, id) {
+                return;
+            }
             if id == "check-updates" {
                 let app = app.clone();
                 tauri::async_runtime::spawn(run_update(app, false));
@@ -440,7 +451,21 @@ fn main() {
                 Ok(win) => {
                     log_line("window created");
                     #[cfg(windows)]
-                    install_windows_mini_drag(&win);
+                    {
+                        install_windows_mini_drag(&win);
+                        if let Err(err) = windows_tray::install(app.handle()) {
+                            log_line(&format!("Windows tray unavailable; close will quit: {err}"));
+                        } else {
+                            let close_window = win.clone();
+                            win.on_window_event(move |event| {
+                                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                                    if windows_tray::close_to_tray(&close_window) {
+                                        api.prevent_close();
+                                    }
+                                }
+                            });
+                        }
+                    }
                     let _ = win.set_focus();
                     // Quiet self-update: check shortly after launch so a new
                     // release installs without the user hunting for it. Silent —

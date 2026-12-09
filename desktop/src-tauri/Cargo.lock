@@ -2199,12 +2199,15 @@ dependencies = [
 name = "owlet-dashboard-desktop"
 version = "0.1.14"
 dependencies = [
+ "chrono",
+ "reqwest",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",
  "tauri-plugin-updater",
  "tauri-winrt-notification",
+ "tokio",
  "webview2-com",
  "windows",
 ]
