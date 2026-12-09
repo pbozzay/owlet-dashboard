@@ -88,3 +88,28 @@ under `~/Library/Application Support/Owlet Dashboard`. Connect to the existing
 server to use it as a viewer; don't run another collector for the same Owlet login.
 The Mac build does not use the Windows update feed. Sign and notarize a public
 Mac release separately.
+
+
+### Test the branch without touching your Owlet account
+
+The **Desktop build check** runs the native executable against a temporary
+loopback fixture with no Owlet credentials. On Windows it checks the actual
+topmost flag and confirms that the same OS window shrinks and restores. On
+macOS it checks app launch and the WebView's compact and restored dimensions;
+it does not prove macOS window stacking, fullscreen or Spaces behavior.
+
+Use an isolated test machine or VM for either **test app** artifact. The
+Windows ZIP is portable (keep the two executables together), not an installer;
+the Mac bundle is an ad-hoc signed test app, not a notarized distribution.
+These do not use the production updater. Do not run them beside a production
+desktop collector: the normal app name and default local port are shared.
+For a real-window UI check without reading live data, run this from a branch
+checkout on an isolated machine:
+
+```text
+python desktop/ci/smoke_mini.py /path/to/desktop-executable
+```
+
+The harness refuses to start if the desktop port is in use. It does not change
+the deployed server or use Owlet data. Connected Mini Mode needs the same
+feature on the remote dashboard server as well as in the desktop client.

@@ -61,14 +61,35 @@ jobs:
         name: Compile Windows desktop shell
         working-directory: desktop/src-tauri
         # Branch checks do not publish updates or require production signing keys.
-        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle --config tauri.test.conf.json
+      - if: runner.os == 'Windows'
+        name: Smoke-test Windows pinning and restore
+        run: python desktop/ci/smoke_mini.py desktop/src-tauri/target/release/owlet-dashboard-desktop.exe
+      - if: runner.os == 'Windows'
+        name: Stage portable Windows test app
+        shell: pwsh
+        run: |
+          $src = 'desktop/src-tauri/target/release'
+          $dest = Join-Path $env:RUNNER_TEMP 'owlet-windows-test'
+          New-Item -ItemType Directory $dest | Out-Null
+          Copy-Item "$src/owlet-dashboard-desktop.exe","$src/owlet-server.exe" $dest
+          Compress-Archive -Path "$dest/*" -DestinationPath "$env:RUNNER_TEMP/owlet-dashboard-windows.zip"
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-test-app
+          path: ${{ runner.temp }}/owlet-dashboard-windows.zip
+          if-no-files-found: error
       - if: runner.os == 'macOS'
         name: Build macOS test app
         working-directory: desktop/src-tauri
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: |
-          npx --yes @tauri-apps/cli@^2 build --bundles app
+          npx --yes @tauri-apps/cli@^2 build --bundles app --config tauri.test.conf.json
+          bundle="target/release/bundle/macos/Owlet Dashboard.app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")"
+          python ../ci/smoke_mini.py "$bundle/Contents/MacOS/$executable"
           ditto -c -k --keepParent "target/release/bundle/macos/Owlet Dashboard.app" "${RUNNER_TEMP}/owlet-dashboard-macos.zip"
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
