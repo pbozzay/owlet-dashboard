@@ -92,18 +92,24 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
             let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut value = PWSTR::null();
-                if unsafe { args.TryGetWebMessageAsString(&mut value) }.is_err()
-                    || take_pwstr(value) != MINI_DRAG_SIGNAL
-                {
+                if unsafe { args.TryGetWebMessageAsString(&mut value) }.is_err() {
+                    return Ok(());
+                }
+                let signal = take_pwstr(value);
+                if signal != MINI_DRAG_SIGNAL && signal != "owlet:desktop:tray-page-ready" {
                     return Ok(());
                 }
                 let mut source = PWSTR::null();
                 unsafe { args.Source(&mut source)? };
                 let Ok(url) = tauri::Url::parse(&take_pwstr(source)) else { return Ok(()) };
+                let Some(win) = app.get_webview_window("main") else { return Ok(()) };
+                if signal == "owlet:desktop:tray-page-ready" {
+                    windows_tray::page_loaded(&win, &url);
+                    return Ok(());
+                }
                 if !matches!(url.path(), MINI_PATH | MINI_LEGACY_PATH) {
                     return Ok(());
                 }
-                let Some(win) = app.get_webview_window("main") else { return Ok(()) };
                 let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
                 if is_mini {
                     start_windows_mini_drag(win);
@@ -461,8 +467,9 @@ fn main() {
                             let close_window = win.clone();
                             win.on_window_event(move |event| {
                                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                                    if windows_tray::close_to_tray(&close_window) {
+                                    if windows_tray::should_hide(&close_window) {
                                         api.prevent_close();
+                                        windows_tray::close_to_tray(&close_window);
                                     }
                                 }
                             });

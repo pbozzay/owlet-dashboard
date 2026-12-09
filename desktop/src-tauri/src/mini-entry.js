@@ -111,6 +111,9 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
       return;
     }
 
+    if (windows && dashboardPaths.includes(at.pathname)) {
+      window.chrome?.webview?.postMessage("owlet:desktop:tray-page-ready");
+    }
     const toolbar = byId("profileMenuWrap");
     if (!dashboardPaths.includes(at.pathname) || !toolbar || byId("desktopMiniEntry")) return;
     const original = byId("miniModeButton");

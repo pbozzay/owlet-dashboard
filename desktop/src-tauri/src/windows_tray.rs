@@ -12,7 +12,7 @@ use std::{
 };
 use tauri::{
     menu::{CheckMenuItem, MenuBuilder},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, Url, WebviewWindow,
 };
 
@@ -72,6 +72,7 @@ struct Session {
 pub struct TrayState {
     settings: Mutex<Preferences>,
     check: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    icon: Mutex<Option<TrayIcon<tauri::Wry>>>,
     ready: AtomicBool,
     hidden: AtomicBool,
     did_hide_once: AtomicBool,
@@ -123,7 +124,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     }
     // Registering the icon before intercepting Close ensures a failed tray
     // setup can never strand the app invisible with no way to quit.
-    tray.build(app)?;
+    *state.icon.lock().unwrap() = Some(tray.build(app)?);
     *state.check.lock().unwrap() = Some(check);
     state.ready.store(true, Ordering::SeqCst);
     log_line("Windows dashboard tray installed");
@@ -180,6 +181,7 @@ pub fn page_loaded(win: &WebviewWindow, page: &Url) {
         (session.revision, session.page.clone())
     };
     if let Some(mut target) = target {
+        log_line("background dashboard page captured");
         target.set_path("/api/accounts");
         target.set_query(None);
         target.set_fragment(None);
@@ -222,6 +224,7 @@ fn capture_cookies(win: &WebviewWindow, target: Url, revision: u64) {
                 let mut session = state.session.lock().unwrap();
                 if session.revision == revision {
                     session.cookie_header = Some(entries.join("; "));
+                    log_line("background dashboard session captured");
                 }
                 Ok(())
             }));
@@ -235,6 +238,12 @@ fn capture_cookies(win: &WebviewWindow, target: Url, revision: u64) {
     }
 }
 
+pub fn should_hide(win: &WebviewWindow) -> bool {
+    let state = win.state::<TrayState>();
+    let enabled = state.settings.lock().unwrap().background;
+    state.ready.load(Ordering::SeqCst) && enabled
+}
+
 pub fn close_to_tray(win: &WebviewWindow) -> bool {
     let app = win.app_handle().clone();
     let state = app.state::<TrayState>();
@@ -244,7 +253,12 @@ pub fn close_to_tray(win: &WebviewWindow) -> bool {
     if state.hidden.swap(true, Ordering::SeqCst) {
         return true;
     }
-    let page = state.session.lock().unwrap().page.clone();
+    let captured = state.session.lock().unwrap().page.clone();
+    let page = captured.or_else(|| {
+        let page = win.url().ok().filter(dashboard)?;
+        page_loaded(win, &page);
+        Some(page)
+    });
     let since_ms = now_ms();
     if let Err(err) = win.hide() {
         state.hidden.store(false, Ordering::SeqCst);
@@ -266,8 +280,10 @@ pub fn close_to_tray(win: &WebviewWindow) -> bool {
         }
     }
     if let Some(page) = page {
+        log_line("background notification worker starting");
         let win = win.clone();
         tauri::async_runtime::spawn(async move {
+            log_line("background notification task running");
             let mut reported_unavailable = false;
             while own_generation(&app, generation) {
                 if let Err(err) = watch(win.clone(), page.clone(), since_ms, generation).await {
@@ -281,6 +297,7 @@ pub fn close_to_tray(win: &WebviewWindow) -> bool {
             }
         });
     } else {
+        log_line("background notification worker has no dashboard page");
         set_status(&app, "Owlet Dashboard is running (open and sign in for alerts)");
     }
     true

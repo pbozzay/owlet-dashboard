@@ -108,7 +108,10 @@ def run(binary: Path, *, background: bool):
 
             until(lambda: u32.IsWindow(hwnd) and not u32.IsWindowVisible(hwnd),
                   "Closing did not hide and preserve the native window")
-            until(lambda: server.polls >= 2, "The hidden app did not continue authenticated alert polling")
+            def continued():
+                assert app.poll() is None, "The default tray app exited after the window was hidden"
+                return server.polls >= 2
+            until(continued, "The hidden app did not continue authenticated alert polling")
             output = log()
             assert app.poll() is None and u32.IsWindow(hwnd), "App closed instead of staying in the tray"
             assert output.count("Windows toast delivered to the OS: tray notice") == 1, output
