@@ -215,6 +215,35 @@ def windows_position(hwnd: int) -> tuple[int, int]:
     return rect.left, rect.top
 
 
+def assert_bottom_right(hwnd: int):
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u32.MonitorFromWindow.restype = wintypes.HANDLE
+    u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    u32.GetDpiForWindow.restype = wintypes.UINT
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("screen", wintypes.RECT),
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+    u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+    monitor = MonitorInfo()
+    monitor.size = ctypes.sizeof(monitor)
+    assert u32.GetMonitorInfoW(u32.MonitorFromWindow(hwnd, 2), ctypes.byref(monitor))
+    rect = wintypes.RECT()
+    assert u32.GetWindowRect(hwnd, ctypes.byref(rect))
+    margin = 16 * (u32.GetDpiForWindow(hwnd) or 96) / 96
+    gaps = monitor.work.right - rect.right, monitor.work.bottom - rect.bottom
+    assert all(abs(gap - margin) <= 4 for gap in gaps), f"Mini didn't start bottom-right: {gaps}"
+
+
+def assert_position(hwnd, expected):
+    actual = windows_position(hwnd)
+    assert all(abs(a - b) <= 2 for a, b in zip(actual, expected)), (actual, expected)
+
+
+
 def windows_drag(hwnd: int, grip: list[float]):
     """Use real pointer events on the WebView, not a synthetic JS gesture."""
     u32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -233,7 +262,7 @@ def windows_drag(hwnd: int, grip: list[float]):
     try:
         time.sleep(0.25)  # Give WebView2 time to forward the mousedown.
         for step in range(1, 17):
-            assert u32.SetCursorPos(point.x + step * 4, point.y + step * 3)
+            assert u32.SetCursorPos(point.x - step * 4, point.y - step * 3)
             time.sleep(0.09)
             after = windows_position(hwnd)
             if abs(after[0] - before[0]) >= 24 and abs(after[1] - before[1]) >= 12:
@@ -243,6 +272,7 @@ def windows_drag(hwnd: int, grip: list[float]):
             raise AssertionError(f"Drag grip did not move the native window from {before}")
     finally:
         u32.mouse_event(0x0004, 0, 0, 0, 0)  # Always release the left button
+    return windows_position(hwnd)
 
 
 def run(binary: Path, *, legacy: bool):
@@ -258,6 +288,7 @@ def run(binary: Path, *, legacy: bool):
         app = subprocess.Popen([str(binary)], env=env)
         hwnd = None
         initial_position = None
+        mini_position = None
         try:
             for expected in ("full", "mini", "restored", "mini", "restored"):
                 try:
@@ -283,12 +314,30 @@ def run(binary: Path, *, legacy: bool):
                     if expected == "full":
                         initial_position = windows_position(hwnd)
                     elif expected == "mini":
-                        windows_drag(hwnd, result["drag"])
+                        if mini_position is None:
+                            assert_bottom_right(hwnd)
+                            mini_position = windows_drag(hwnd, result["drag"])
+                        else:
+                            assert_position(hwnd, mini_position)
                     else:
                         assert windows_position(hwnd) == initial_position, "Full window position did not restore"
                 print(f"{expected}: {result['width']} x {result['height']}", flush=True)
                 ack.set()
             assert app.poll() is None, "App exited during the toggle"
+            if sys.platform == "win32":
+                app.terminate()
+                app.wait(timeout=5)
+                app = subprocess.Popen([str(binary)], env=env)
+                result, ack = server.checkpoints.get(timeout=45)
+                assert result["stage"] == "full" and not result.get("error"), result
+                ack.set()
+                result, ack = server.checkpoints.get(timeout=22)
+                assert result["stage"] == "mini" and not result.get("error"), result
+                frame = windows_frame(app.pid)
+                assert frame and frame[1], "Relaunched Mini is not topmost"
+                assert_position(frame[0], mini_position)
+                ack.set()
+                print("Mini position persisted across app restart", flush=True)
         except Exception:
             candidates = [
                 Path(temp) / "owlet-dashboard/desktop.log",

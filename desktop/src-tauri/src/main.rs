@@ -126,6 +126,61 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
     }
 }
 
+fn mini_position_file(win: &tauri::WebviewWindow) -> Option<PathBuf> {
+    Some(win.path().app_local_data_dir().ok()?.join("mini-position.json"))
+}
+
+fn remember_mini_position(win: &tauri::WebviewWindow) {
+    let (Some(file), Ok(position)) = (mini_position_file(win), win.outer_position()) else {
+        return;
+    };
+    let Some(parent) = file.parent() else { return };
+    if std::fs::create_dir_all(parent).is_ok() {
+        let data = serde_json::json!([position.x, position.y]).to_string();
+        let staging = file.with_extension("tmp");
+        if std::fs::write(&staging, data).is_ok() {
+            let _ = std::fs::rename(staging, file);
+        }
+    }
+}
+
+fn place_mini(win: &tauri::WebviewWindow, size: tauri::LogicalSize<f64>) {
+    let saved = mini_position_file(win)
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|data| serde_json::from_slice::<[i32; 2]>(&data).ok());
+    let saved_monitor = saved.and_then(|[x, y]| {
+        // Do not use the nearest monitor: a disconnected display should not
+        // leave the card parked along the wrong edge of a remaining display.
+        win.available_monitors().ok()?.into_iter().find(|monitor| {
+            let area = monitor.work_area();
+            let (x, y) = (i64::from(x), i64::from(y));
+            let (left, top) = (i64::from(area.position.x), i64::from(area.position.y));
+            x >= left && x < left + i64::from(area.size.width)
+                && y >= top && y < top + i64::from(area.size.height)
+        })
+    });
+    let restore = saved_monitor.is_some();
+    let target = saved_monitor
+        .or_else(|| win.current_monitor().ok().flatten())
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let Some(target) = target else { let _ = win.set_size(size); return };
+    let area = target.work_area();
+    let px = size.to_physical::<u32>(target.scale_factor());
+    let margin = (16.0 * target.scale_factor()).round() as i64;
+    let left = i64::from(area.position.x);
+    let top = i64::from(area.position.y);
+    let right = left + i64::from(area.size.width.saturating_sub(px.width));
+    let bottom = top + i64::from(area.size.height.saturating_sub(px.height));
+    let (x, y) = if restore {
+        let [x, y] = saved.unwrap();
+        (i64::from(x).clamp(left, right), i64::from(y).clamp(top, bottom))
+    } else {
+        ((right - margin).max(left), (bottom - margin).max(top))
+    };
+    let _ = win.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
+    let _ = win.set_size(px);
+}
+
 /// The WebView keeps its origin and session. Only native code can resize/pin
 /// the window, so a remote dashboard never needs extra IPC permissions.
 fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
@@ -157,13 +212,14 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         let _ = win.set_min_size(Some(tauri::LogicalSize::new(270.0, 155.0)));
         let _ = win.set_max_size(Some(tauri::LogicalSize::new(720.0, 480.0)));
         let initial_size = mode.1.lock().unwrap().unwrap_or(tauri::LogicalSize::new(350.0, 184.0));
-        let _ = win.set_size(initial_size);
+        place_mini(win, initial_size);
         if let Err(err) = win.set_always_on_top(true) {
             log_line(&format!("could not pin Mini Mode: {err}"));
         }
     } else {
         let previous = mode.0.lock().unwrap().take();
         if let Some(previous) = previous {
+            remember_mini_position(win);
             if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
                 let logical = size.to_logical::<f64>(scale);
                 *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
@@ -463,18 +519,23 @@ fn main() {
                         install_windows_mini_drag(&win);
                         if let Err(err) = windows_tray::install(app.handle()) {
                             log_line(&format!("Windows tray unavailable; close will quit: {err}"));
-                        } else {
-                            let close_window = win.clone();
-                            win.on_window_event(move |event| {
-                                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                                    if windows_tray::should_hide(&close_window) {
-                                        api.prevent_close();
-                                        windows_tray::close_to_tray(&close_window);
-                                    }
-                                }
-                            });
                         }
                     }
+                    let close_window = win.clone();
+                    win.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            if close_window.state::<ViewMode>().0.lock().unwrap().is_some() {
+                                remember_mini_position(&close_window);
+                            }
+                            #[cfg(windows)]
+                            if windows_tray::should_hide(&close_window) {
+                                api.prevent_close();
+                                windows_tray::close_to_tray(&close_window);
+                            }
+                            #[cfg(not(windows))]
+                            let _ = api;
+                        }
+                    });
                     let _ = win.set_focus();
                     // Quiet self-update: check shortly after launch so a new
                     // release installs without the user hunting for it. Silent —
