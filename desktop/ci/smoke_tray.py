@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -187,6 +188,61 @@ def run(binary: Path, *, background: bool, use_button: bool = False):
             thread.join(timeout=5)
 
 
+def run_owned(binary: Path):
+    """Lifecycle regression with the actual packaged PyInstaller server."""
+    def listening():
+        try:
+            with socket.create_connection(("127.0.0.1", 8877), timeout=0.2):
+                return True
+        except OSError:
+            return False
+
+    assert not listening(), "Fixture must not take over a preexisting server"
+    with tempfile.TemporaryDirectory(prefix="owlet-owned-server-fixture-") as temp:
+        root = Path(temp) / "owlet-dashboard"
+        root.mkdir()
+        (root / "desktop-tray.json").write_text('{"background":false,"informed":true}', encoding="utf-8")
+        env = dict(os.environ, LOCALAPPDATA=temp, HOME=temp,
+                   DATABASE_PATH=str(Path(temp) / "fixture.sqlite"),
+                   HOST="127.0.0.1", PORT="8877")
+        app = subprocess.Popen([str(binary)], env=env)
+
+        def bundled_processes():
+            command = ("$p = @(Get-CimInstance Win32_Process -Filter "
+                       "\"Name LIKE 'owlet-server%.exe'\" | "
+                       "Select-Object ProcessId,ParentProcessId,ExecutablePath); "
+                       "ConvertTo-Json -InputObject $p -Compress")
+            data = subprocess.check_output(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                encoding="utf-8", timeout=10,
+            )
+            return [item for item in json.loads(data)
+                    if item["ExecutablePath"] and Path(item["ExecutablePath"]).parent == binary.parent]
+
+        try:
+            frame = until(lambda: windows_frame(app.pid), "Owned-server desktop never appeared", seconds=60)
+            assert listening(), "Packaged owned server did not start"
+            processes = bundled_processes()
+            roots = {p["ProcessId"] for p in processes if p["ParentProcessId"] == app.pid}
+            assert roots and any(p["ParentProcessId"] in roots for p in processes), processes
+            u32 = WinDLL("user32", use_last_error=True)
+            u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            assert u32.PostMessageW(frame[0], 0x0010, 0, 0), "Could not close owned-server desktop"
+            assert app.wait(timeout=20) == 0, "Desktop failed to exit"
+            until(lambda: not listening(), "Owned server still listening after desktop exit", seconds=12)
+            until(lambda: not bundled_processes(), "Owned PyInstaller processes still running", seconds=12)
+            print("Owned PyInstaller bootloader and server both exited; port 8877 released", flush=True)
+        except Exception:
+            log = root / "desktop.log"
+            if log.exists():
+                print(log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
+            raise
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=5)
+
+
 if __name__ == "__main__":
     WinDLL("user32").SetProcessDpiAwarenessContext(c_void_p(-4))
     binary = Path(sys.argv[1]).resolve()
@@ -194,3 +250,4 @@ if __name__ == "__main__":
     run(binary, background=False)
     run(binary, background=True, use_button=True)
     run(binary, background=False, use_button=True)
+    run_owned(binary)

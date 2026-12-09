@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from pathlib import Path
 
 DESKTOP_PORT = 8877  # outside Windows' common excluded port ranges
@@ -66,12 +67,24 @@ def main() -> None:
 
     from app.main import create_app
 
-    uvicorn.run(
+    server = uvicorn.Server(uvicorn.Config(
         create_app(),
         host=os.environ["HOST"],
         port=int(os.environ["PORT"]),
         log_level="info",
-    )
+    ))
+
+    if os.environ.get("OWLET_DESKTOP_MANAGED") == "1" and sys.stdin is not None:
+        # Private pipe created by the desktop shell. Standalone or reused
+        # servers never opt into it, and no public shutdown route is needed.
+        def watch_desktop():
+            for line in sys.stdin:
+                if line.strip() == "shutdown":
+                    break
+            server.should_exit = True
+
+        threading.Thread(target=watch_desktop, daemon=True, name="desktop-lifetime").start()
+    server.run()
 
 
 if __name__ == "__main__":

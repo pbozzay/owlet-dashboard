@@ -365,9 +365,42 @@ fn log_line(msg: &str) {
 }
 
 fn kill_sidecar(app: &tauri::AppHandle) {
-    if let Some(child) = app.state::<ServerProcess>().0.lock().unwrap().take() {
-        log_line("stopping sidecar");
-        let _ = child.kill();
+    let Some(mut child) = app.state::<ServerProcess>().0.lock().unwrap().take() else {
+        return; // Never stop an already-running server we reused.
+    };
+    log_line("stopping owned sidecar");
+    if child.write(b"shutdown\n").is_ok() {
+        // Give Uvicorn a chance to finish and the PyInstaller one-file
+        // parent a chance to clean its temp directory before forcing exit.
+        for _ in 0..25 {
+            if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], SERVER_ADDR.1)), Duration::from_millis(100)).is_err() {
+                log_line("owned sidecar stopped listening");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The existing child object still owns a handle to this exact PID.
+        // PyInstaller onefile starts a second process; killing only the
+        // bootloader is not enough. No by-name termination and no port kill.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            let tool = PathBuf::from(root).join("System32").join("taskkill.exe");
+            if std::process::Command::new(tool)
+                .args(["/PID", &child.pid().to_string(), "/T", "/F"])
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .output()
+                .is_ok_and(|result| result.status.success())
+            {
+                log_line("stopped owned Windows sidecar process tree");
+                return;
+            }
+        }
+    }
+    if let Err(err) = child.kill() {
+        log_line(&format!("could not stop the owned sidecar: {err}"));
     }
 }
 
@@ -545,7 +578,7 @@ fn main() {
             if TcpStream::connect(SERVER_ADDR).is_err() {
                 log_line("spawning sidecar");
                 let sidecar = app.shell().sidecar("owlet-server")?;
-                let (_rx, child) = sidecar.spawn()?;
+                let (_rx, child) = sidecar.env("OWLET_DESKTOP_MANAGED", "1").spawn()?;
                 app.state::<ServerProcess>().0.lock().unwrap().replace(child);
                 // A cold onefile exe self-extracts before booting — allow up to 45s.
                 for _ in 0..300 {
