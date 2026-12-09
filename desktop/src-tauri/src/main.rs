@@ -15,6 +15,8 @@ use tauri_plugin_shell::ShellExt;
 
 #[cfg(windows)]
 mod windows_tray;
+#[cfg(windows)]
+mod windows_desktops;
 
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 const MINI_PATH: &str = "/desktop/mini/player";
@@ -30,6 +32,8 @@ struct FullWindow {
     decorated: bool,
     #[cfg(windows)]
     menu_visible: bool,
+    #[cfg(windows)]
+    mini_owns_desktop_pin: bool,
 }
 
 #[derive(Default)]
@@ -96,7 +100,9 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                     return Ok(());
                 }
                 let signal = take_pwstr(value);
-                if signal != MINI_DRAG_SIGNAL && signal != "owlet:desktop:tray-page-ready" {
+                let desktop_pin = matches!(signal.as_str(),
+                    "owlet:desktop:read-pin" | "owlet:desktop:pin" | "owlet:desktop:unpin");
+                if signal != MINI_DRAG_SIGNAL && signal != "owlet:desktop:tray-page-ready" && !desktop_pin {
                     return Ok(());
                 }
                 let mut source = PWSTR::null();
@@ -110,9 +116,37 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                 if !matches!(url.path(), MINI_PATH | MINI_LEGACY_PATH) {
                     return Ok(());
                 }
-                let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
-                if is_mini {
-                    start_windows_mini_drag(win);
+                let mode = win.state::<ViewMode>();
+                let mut state = mode.0.lock().unwrap();
+                if let Some(mini) = state.as_mut() {
+                    if desktop_pin {
+                        // Only the active Mini document can operate its own native pin.
+                        if win.url().ok().as_ref() != Some(&url) {
+                            return Ok(());
+                        }
+                        let before = windows_desktops::query_pin(&win);
+                        let after = match (signal.as_str(), before) {
+                            ("owlet:desktop:pin", Some(false)) => {
+                                let result = windows_desktops::set_pin(&win, true);
+                                mini.mini_owns_desktop_pin = result == Some(true);
+                                result
+                            }
+                            ("owlet:desktop:unpin", Some(true)) => {
+                                let result = windows_desktops::set_pin(&win, false);
+                                if result == Some(false) { mini.mini_owns_desktop_pin = false; }
+                                result
+                            }
+                            _ => before,
+                        };
+                        windows_desktops::report(&win, after);
+                    } else {
+                        drop(state);
+                        start_windows_mini_drag(win.clone());
+                    }
+                } else if desktop_pin && signal == "owlet:desktop:read-pin" {
+                    // A page load may install controls before the native window's
+                    // corresponding Finished event. A short retry stays in the page.
+                    return Ok(());
                 }
                 Ok(())
             }));
@@ -126,14 +160,13 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
     }
 }
 
-fn mini_position_file(win: &tauri::WebviewWindow) -> Option<PathBuf> {
-    Some(win.path().app_local_data_dir().ok()?.join("mini-position.json"))
+fn mini_position_file() -> PathBuf {
+    desktop_state_dir().join("mini-position.json")
 }
 
 fn remember_mini_position(win: &tauri::WebviewWindow) {
-    let (Some(file), Ok(position)) = (mini_position_file(win), win.outer_position()) else {
-        return;
-    };
+    let Ok(position) = win.outer_position() else { return };
+    let file = mini_position_file();
     let Some(parent) = file.parent() else { return };
     if std::fs::create_dir_all(parent).is_ok() {
         let data = serde_json::json!([position.x, position.y]).to_string();
@@ -145,8 +178,7 @@ fn remember_mini_position(win: &tauri::WebviewWindow) {
 }
 
 fn place_mini(win: &tauri::WebviewWindow, size: tauri::LogicalSize<f64>) {
-    let saved = mini_position_file(win)
-        .and_then(|file| std::fs::read(file).ok())
+    let saved = std::fs::read(mini_position_file()).ok()
         .and_then(|data| serde_json::from_slice::<[i32; 2]>(&data).ok());
     let saved_monitor = saved.and_then(|[x, y]| {
         // Do not use the nearest monitor: a disconnected display should not
@@ -201,6 +233,8 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
                 decorated: win.is_decorated().unwrap_or(true),
                 #[cfg(windows)]
                 menu_visible: win.is_menu_visible().unwrap_or(true),
+                #[cfg(windows)]
+                mini_owns_desktop_pin: false,
             });
         }
         let _ = win.unmaximize();
@@ -220,6 +254,10 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         let previous = mode.0.lock().unwrap().take();
         if let Some(previous) = previous {
             remember_mini_position(win);
+            #[cfg(windows)]
+            if previous.mini_owns_desktop_pin {
+                let _ = windows_desktops::set_pin(win, false);
+            }
             if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
                 let logical = size.to_logical::<f64>(scale);
                 *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
@@ -245,9 +283,7 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
 }
 
 
-/// Breadcrumbs for "it ran but nothing appeared" reports — a windowed-subsystem
-/// exe has no console, so failures are invisible without this.
-fn log_line(msg: &str) {
+fn desktop_state_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -258,6 +294,13 @@ fn log_line(msg: &str) {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("owlet-dashboard");
+    dir
+}
+
+/// Breadcrumbs for "it ran but nothing appeared" reports — a windowed-subsystem
+/// exe has no console, so failures are invisible without this.
+fn log_line(msg: &str) {
+    let dir = desktop_state_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(dir.join("desktop.log")) {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

@@ -51,8 +51,14 @@ async function go() {{
        document.querySelector('#miniTitle')?.textContent === 'Taylor’s Owlet');
     const grip = document.querySelector('[data-mini-drag] > b')?.getBoundingClientRect();
     const drag = grip ? [grip.x + grip.width / 2, grip.y + grip.height / 2] : null;
+    const pin = document.querySelector('#miniPin');
     if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
       if (stage === 'mini') {{
+        const pinDeadline = Date.now() + 4000;
+        while (pin && !pin.hidden && !pin.hasAttribute('aria-pressed') && Date.now() < pinDeadline) {{
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }}
+        if (pin && !pin.hidden && !pin.hasAttribute('aria-pressed')) throw Error('No desktop pin status');
         document.querySelector('#miniSettings').click();
         const panel = document.querySelector('#miniPanel');
         if (panel.hidden || !panel.querySelector('form')) throw Error('Settings did not open');
@@ -65,7 +71,9 @@ async function go() {{
       }}
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
-        body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag}})
+        body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag,
+          pin: pin && !pin.hidden ? {{disabled: pin.disabled, title: pin.title,
+            pressed: pin.getAttribute('aria-pressed')}} : null}})
       }});
       if (response.ok && !finalRestore) {{
         if (stage === 'restored') sessionStorage.setItem('restoreCount', String(restored + 1));
@@ -314,6 +322,11 @@ def run(binary: Path, *, legacy: bool):
                     if expected == "full":
                         initial_position = windows_position(hwnd)
                     elif expected == "mini":
+                        pin = result["pin"]
+                        assert pin is not None, "Windows Mini omitted the desktop pin"
+                        assert pin["pressed"] == "false", pin
+                        assert pin["title"] == ("Desktop pin unavailable on this Windows build"
+                                                if pin["disabled"] else "Show on all desktops"), pin
                         if mini_position is None:
                             assert_bottom_right(hwnd)
                             mini_position = windows_drag(hwnd, result["drag"])

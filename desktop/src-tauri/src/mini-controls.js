@@ -212,13 +212,30 @@ function installOwletMiniControls(windows) {
     item.addEventListener("click", () => graph(item.dataset.metric, item));
   }
   el("miniSettings").addEventListener("click", event => settings(event.currentTarget));
-  el("miniPin").hidden = !windows;
-  el("miniPin").addEventListener("click", event => {
-    panel("pin", "Show on all Windows desktops", event.currentTarget);
-    const help = document.createElement("p");
-    help.className = "mini-pin-help";
-    help.textContent = "Press Win + Tab, right-click the Owlet Dashboard thumbnail, then choose Show this window on all desktops. Use the same menu to unpin it.";
-    dialog.append(help);
-  });
+  const pin = el("miniPin");
+  pin.hidden = !windows;
+  if (windows) {
+    let pinned = null, replied = false;
+    const sendPin = action => window.chrome?.webview?.postMessage("owlet:desktop:" + action);
+    function updatePin(state) {
+      replied = true;
+      pinned = typeof state === "boolean" ? state : null;
+      pin.disabled = pinned === null;
+      pin.title = pinned === null ? "Desktop pin unavailable on this Windows build"
+        : pinned ? "Keep on this desktop" : "Show on all desktops";
+      pin.setAttribute("aria-label", pin.title);
+      pin.setAttribute("aria-pressed", String(pinned === true));
+    }
+    window.addEventListener("owlet-native-desktop-pin", event => updatePin(event.detail));
+    pin.disabled = true;
+    pin.title = "Checking desktop pin";
+    for (const delay of [100, 350, 1000]) {
+      setTimeout(() => { if (!replied) sendPin("read-pin"); }, delay);
+    }
+    setTimeout(() => { if (!replied) updatePin(null); }, 2500);
+    pin.addEventListener("click", event => {
+      if (event.isTrusted && pinned !== null) sendPin(pinned ? "unpin" : "pin");
+    });
+  }
   apply();
 }

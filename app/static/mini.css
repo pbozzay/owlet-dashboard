@@ -73,6 +73,8 @@ body.desktop-mini-player {
   width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round;
 }
 .desktop-mini-player .mini-icon:hover { background: var(--mini-panel); }
+.desktop-mini-player #miniPin[aria-pressed="true"] { color: #9ed0ff; background: #263e58; border-color: #7ca9d7; }
+.desktop-mini-player #miniPin:disabled { opacity: .45; cursor: default; background: transparent; }
 .desktop-mini-player .mini-icon:focus-visible, .desktop-mini-player [data-metric]:focus-visible {
   outline: 2px solid #89bfff; outline-offset: 2px;
 }
@@ -97,7 +99,7 @@ body.desktop-mini-player {
 .desktop-mini-player .mini-preferences input[type=number] { width: 53px; color-scheme: dark; }
 .desktop-mini-player .mini-form-error { margin: 0; color: #ffbb9e; }
 .desktop-mini-player .mini-form-error:empty { display: none; }
-.desktop-mini-player .mini-pin-help, .desktop-mini-player .mini-graph-status { margin: 5px 0; color: var(--mini-muted); }
+.desktop-mini-player .mini-graph-status { margin: 5px 0; color: var(--mini-muted); }
 .desktop-mini-player #miniChart { display: block; width: 100%; max-height: 150px; }
 .desktop-mini-player .mini-chart-line { fill: none; stroke: #92c5ff; stroke-width: 2; }
 .desktop-mini-player .mini-chart-dot { fill: #92c5ff; }
