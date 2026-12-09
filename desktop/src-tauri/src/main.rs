@@ -22,6 +22,7 @@ const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 const MINI_PATH: &str = "/desktop/mini/player";
 const MINI_LEGACY_PATH: &str = "/desktop/mini";
 const MINI_DRAG_SIGNAL: &str = "owlet:desktop:mini-drag";
+const MINI_CLOSE_SIGNAL: &str = "owlet:desktop:mini-close";
 
 struct ServerProcess(Mutex<Option<CommandChild>>);
 
@@ -102,7 +103,9 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                 let signal = take_pwstr(value);
                 let desktop_pin = matches!(signal.as_str(),
                     "owlet:desktop:read-pin" | "owlet:desktop:pin" | "owlet:desktop:unpin");
-                if signal != MINI_DRAG_SIGNAL && signal != "owlet:desktop:tray-page-ready" && !desktop_pin {
+                if signal != MINI_DRAG_SIGNAL && signal != MINI_CLOSE_SIGNAL
+                    && signal != "owlet:desktop:tray-page-ready" && !desktop_pin
+                {
                     return Ok(());
                 }
                 let mut source = PWSTR::null();
@@ -114,6 +117,12 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                     return Ok(());
                 }
                 if !matches!(url.path(), MINI_PATH | MINI_LEGACY_PATH) {
+                    return Ok(());
+                }
+                if signal == MINI_CLOSE_SIGNAL {
+                    if win.url().ok().as_ref() == Some(&url) {
+                        close_mini_window(&win);
+                    }
                     return Ok(());
                 }
                 let mode = win.state::<ViewMode>();
@@ -158,6 +167,23 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
     }) {
         log_line(&format!("could not install Mini header drag: {err}"));
     }
+}
+
+fn close_mini_window(win: &tauri::WebviewWindow) {
+    let app = win.app_handle().clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app.get_webview_window("main") else { return };
+        let mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
+        if mini && win.url().is_ok_and(|page| matches!(page.scheme(), "http" | "https")
+                && matches!(page.path(), MINI_PATH | MINI_LEGACY_PATH))
+        {
+            // Dispatch CloseRequested just like the full dashboard frame;
+            // the existing opt-out, tray notification and saved placement apply.
+            if let Err(err) = win.close() {
+                log_line(&format!("could not close Mini Mode: {err}"));
+            }
+        }
+    });
 }
 
 fn mini_position_file() -> PathBuf {
@@ -530,7 +556,14 @@ fn main() {
             .on_document_title_changed(|win, title| {
                 // A title signal stays inside the WebView: no network navigation,
                 // no remote IPC capability, and nothing beyond moving Mini Mode.
-                if cfg!(windows) || title != MINI_DRAG_SIGNAL {
+                if cfg!(windows) {
+                    return;
+                }
+                if title == MINI_CLOSE_SIGNAL {
+                    close_mini_window(&win);
+                    return;
+                }
+                if title != MINI_DRAG_SIGNAL {
                     return;
                 }
                 let app = win.app_handle().clone();

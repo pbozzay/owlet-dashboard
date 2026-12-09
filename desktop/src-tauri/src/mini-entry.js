@@ -44,6 +44,27 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
     expand.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" ' +
       'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
       '<path d="M15 4h5v5M20 4l-6 6M9 20H4v-5m0 5 6-6"/></svg><span>Expand</span>';
+    const close = document.createElement("button");
+    close.type = "button";
+    close.id = "miniClose";
+    close.className = "mini-icon";
+    close.title = "Close Mini Mode";
+    close.setAttribute("aria-label", "Close Mini Mode");
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="m6 6 12 12M18 6 6 18" stroke-linecap="round"/></svg>';
+    expand.insertAdjacentElement("afterend", close);
+    close.addEventListener("click", event => {
+      if (!event.isTrusted) return;
+      if (windows && window.chrome?.webview) {
+        window.chrome.webview.postMessage("owlet:desktop:mini-close");
+      } else {
+        const title = document.title;
+        document.title = "owlet:desktop:mini-close";
+        setTimeout(() => {
+          if (document.title === "owlet:desktop:mini-close") document.title = title;
+        }, 160);
+      }
+    });
     header.addEventListener("mousedown", event => {
       if (!event.isTrusted || event.button !== 0 || event.target.closest("a,button,input")) return;
       event.preventDefault();

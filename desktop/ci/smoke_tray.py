@@ -1,5 +1,5 @@
 """Windows-only tray lifecycle and native toast dispatch; no Owlet data."""
-from ctypes import WinDLL, wintypes
+from ctypes import WinDLL, c_size_t, c_void_p, wintypes, byref
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,19 +15,55 @@ from urllib.parse import parse_qs, urlsplit
 from smoke_mini import windows_frame
 
 SESSION = "owlet_fixture=tray-session"
+MINI_PAGE = b"""<!doctype html><meta charset=utf-8><title>Owlet Dashboard</title>
+<script>window.addEventListener("load", async () => {
+  const stop = Date.now() + 10000;
+  while (Date.now() < stop) {
+    const btn = document.querySelector("#miniClose");
+    if (btn && window.innerWidth <= 500) {
+      const {x,y,width,height} = btn.getBoundingClientRect();
+      await fetch("/mini-close-point", {method:"POST", body: JSON.stringify([x+width/2,y+height/2])});
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+});</script>"""
+
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/mini-close-point":
+            self.send_error(404)
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 256:
+            self.send_error(400)
+            return
+        self.server.close_point = json.loads(self.rfile.read(size))
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/":
             data = b'<!doctype html><title>Owlet Dashboard</title><p>Tray runner fixture</p>'
+            if self.server.use_button:
+                data += b'<script>location.replace("/desktop/mini/player?desktop=1")</script>'
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Set-Cookie", SESSION + "; Path=/; HttpOnly; SameSite=Lax")
         elif SESSION not in self.headers.get("Cookie", ""):
             self.send_error(401, "Background worker did not carry the signed-in fixture cookie")
             return
+        elif url.path == "/desktop/mini/player" and self.server.use_button:
+            data = MINI_PAGE
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+        elif url.path == "/api/mini":
+            data = b'{"poll_interval_seconds":5,"reading":null,"latest_notification":null}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
         elif url.path == "/api/accounts":
             data = b'{"accounts":[{"id":42,"status":"active"}]}'
             self.send_response(200)
@@ -70,12 +106,14 @@ def until(accept, why, seconds=35):
     raise AssertionError(why)
 
 
-def run(binary: Path, *, background: bool):
+def run(binary: Path, *, background: bool, use_button: bool = False):
     with ThreadingHTTPServer(("127.0.0.1", 8877), Handler) as server, tempfile.TemporaryDirectory(
         prefix="owlet-tray-fixture-"
     ) as temp:
         server.polls = 0
         server.notice = None
+        server.use_button = use_button
+        server.close_point = None
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         config = Path(temp) / "owlet-dashboard/desktop-tray.json"
@@ -97,13 +135,29 @@ def run(binary: Path, *, background: bool):
             frame = until(lambda: windows_frame(app.pid), "The Windows fixture window never appeared")
             hwnd = frame[0]
             until(lambda: "Windows dashboard tray installed" in log(), "The tray icon did not install")
-            # Give WebView2 its fixture home response, including the test cookie.
-            time.sleep(0.5)
-            assert u32.PostMessageW(hwnd, 0x0010, 0, 0), "Could not post WM_CLOSE"
+            if use_button:
+                close_point = until(lambda: server.close_point, "Mini X was never visible")
+                until(lambda: "background dashboard session captured" in log(), "No fixture session capture")
+                u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+                u32.GetDpiForWindow.restype = wintypes.UINT
+                u32.ClientToScreen.argtypes = [wintypes.HWND, c_void_p]
+                u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                u32.mouse_event.argtypes = [wintypes.DWORD] * 4 + [c_size_t]
+                scale = (u32.GetDpiForWindow(hwnd) or 96) / 96
+                point = wintypes.POINT(*(round(value * scale) for value in close_point))
+                assert u32.ClientToScreen(hwnd, byref(point))
+                u32.SetForegroundWindow(hwnd)
+                assert u32.SetCursorPos(point.x, point.y), "Could not target the Mini X"
+                u32.mouse_event(2, 0, 0, 0, 0)
+                u32.mouse_event(4, 0, 0, 0, 0)
+            else:
+                # Give WebView2 its fixture home response, including the test cookie.
+                time.sleep(0.5)
+                assert u32.PostMessageW(hwnd, 0x0010, 0, 0), "Could not post WM_CLOSE"
             if not background:
                 assert app.wait(timeout=12) == 0, "Opting out must close the process"
                 assert not server.polls, "Opting out started a background poll"
-                print("Tray opt-out: close exited without starting background polling", flush=True)
+                print(f"Tray opt-out ({'Mini X' if use_button else 'WM_CLOSE'}): exited without background polling", flush=True)
                 return
 
             until(lambda: u32.IsWindow(hwnd) and not u32.IsWindowVisible(hwnd),
@@ -117,7 +171,7 @@ def run(binary: Path, *, background: bool):
             assert output.count("Windows toast delivered to the OS: tray notice") == 1, output
             assert output.count("Windows toast delivered to the OS: background dashboard alert") == 1, output
             assert json.loads(config.read_text(encoding="utf-8"))["informed"]
-            print("Tray default: hidden window kept polling, first-close toast and one fresh alert reached Windows", flush=True)
+            print(f"Tray default ({'Mini X' if use_button else 'WM_CLOSE'}): hidden window kept polling, first-close toast and one fresh alert reached Windows", flush=True)
         except Exception:
             print(log(), file=sys.stderr)
             raise
@@ -134,6 +188,9 @@ def run(binary: Path, *, background: bool):
 
 
 if __name__ == "__main__":
+    WinDLL("user32").SetProcessDpiAwarenessContext(c_void_p(-4))
     binary = Path(sys.argv[1]).resolve()
     run(binary, background=True)
     run(binary, background=False)
+    run(binary, background=True, use_button=True)
+    run(binary, background=False, use_button=True)
