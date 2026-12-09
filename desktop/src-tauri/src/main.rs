@@ -227,8 +227,17 @@ fn place_mini(win: &tauri::WebviewWindow, size: tauri::LogicalSize<f64>) {
     let margin = (16.0 * target.scale_factor()).round() as i64;
     let left = i64::from(area.position.x);
     let top = i64::from(area.position.y);
-    let right = left + i64::from(area.size.width.saturating_sub(px.width));
-    let bottom = top + i64::from(area.size.height.saturating_sub(px.height));
+    // When restoring on a different DPI display, move to that display before
+    // sizing so Windows accounts for its frame at the destination scale.
+    if let Some([x, y]) = saved.filter(|_| restore) {
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    let _ = win.set_size(px);
+    // set_size sets the client area. Tao adds an invisible resize frame on
+    // Windows, so fit the measured outer bounds instead of the client size.
+    let frame = win.outer_size().unwrap_or(px);
+    let right = left + i64::from(area.size.width.saturating_sub(frame.width));
+    let bottom = top + i64::from(area.size.height.saturating_sub(frame.height));
     let (x, y) = if restore {
         let [x, y] = saved.unwrap();
         (i64::from(x).clamp(left, right), i64::from(y).clamp(top, bottom))
@@ -236,7 +245,6 @@ fn place_mini(win: &tauri::WebviewWindow, size: tauri::LogicalSize<f64>) {
         ((right - margin).max(left), (bottom - margin).max(top))
     };
     let _ = win.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
-    let _ = win.set_size(px);
 }
 
 /// The WebView keeps its origin and session. Only native code can resize/pin
