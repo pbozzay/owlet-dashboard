@@ -140,6 +140,10 @@ def windows_frame(pid: int) -> tuple[int, bool, bool, bool] | None:
     u32.GetWindowLongW.restype = wintypes.LONG
     u32.GetMenu.argtypes = [wintypes.HWND]
     u32.GetMenu.restype = wintypes.HMENU
+    u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    u32.GetDpiForWindow.restype = wintypes.UINT
+    u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     u32.GetWindowTextW.restype = ctypes.c_int
     found = []
@@ -155,10 +159,18 @@ def windows_frame(pid: int) -> tuple[int, bool, bool, bool] | None:
             # Match the dashboard's caption, then assert the same HWND
             # survives all three states and actually changes topmost style.
             if title.value == "Owlet Dashboard":
+                # Tao may keep WS_CAPTION while returning a borderless client
+                # rect from WM_NCCALCSIZE. Measure the actual non-client inset
+                # so a shadow/resizing edge passes, but a title bar does not.
+                rect, client = wintypes.RECT(), wintypes.POINT()
+                if not (u32.GetWindowRect(hwnd, ctypes.byref(rect))
+                        and u32.ClientToScreen(hwnd, ctypes.byref(client))):
+                    return True
+                scale = (u32.GetDpiForWindow(hwnd) or 96) / 96
                 found.append((
                     hwnd,
                     bool(u32.GetWindowLongW(hwnd, -20) & 0x8),  # WS_EX_TOPMOST
-                    (u32.GetWindowLongW(hwnd, -16) & 0x00C00000) == 0x00C00000,  # WS_CAPTION
+                    client.y - rect.top > 14 * scale,  # A caption is taller than the thin frame
                     bool(u32.GetMenu(hwnd)),
                 ))
         return True
@@ -275,4 +287,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--legacy", action="store_true")
     args = parser.parse_args()
+    if sys.platform == "win32":
+        # Keep GetWindowRect, ClientToScreen and SetCursorPos in the same
+        # coordinate space even when a runner's display scaling is not 100%.
+        ctypes.WinDLL("user32").SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     run(args.binary.resolve(), legacy=args.legacy)

@@ -75,8 +75,8 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
             if previous.maximized {
                 let _ = win.maximize();
             } else {
-                let _ = win.set_size(previous.size);
                 let _ = win.set_position(previous.position);
+                let _ = win.set_size(previous.size);
             }
         }
     }
@@ -331,7 +331,9 @@ fn main() {
                         if is_mini && win.url().is_ok_and(|page| {
                             page.path() == MINI_PATH && page.origin() == origin
                         }) {
-                            let _ = win.start_dragging();
+                            if let Err(err) = win.start_dragging() {
+                                log_line(&format!("could not drag Mini Mode: {err}"));
+                            }
                         }
                     });
                 }
@@ -339,7 +341,7 @@ fn main() {
             })
             .on_page_load(|win, payload| {
                 use tauri::webview::PageLoadEvent;
-                if payload.event() == PageLoadEvent::Finished {
+                if payload.event() == PageLoadEvent::Finished && payload.url().path() != MINI_DRAG_PATH {
                     sync_view_mode(&win, payload.url().path() == MINI_PATH);
                 }
             })
