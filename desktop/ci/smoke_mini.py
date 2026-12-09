@@ -69,11 +69,12 @@ async function go() {{
         sessionStorage.setItem('baseline', innerWidth);
         sessionStorage.setItem('restoreCount', '0');
       }}
+      const pb = pin && !pin.hidden ? pin.getBoundingClientRect() : null;
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
         body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag,
           pin: pin && !pin.hidden ? {{disabled: pin.disabled, title: pin.title,
-            pressed: pin.getAttribute('aria-pressed')}} : null}})
+            pressed: pin.getAttribute('aria-pressed'), point: [pb.x + pb.width / 2, pb.y + pb.height / 2]}} : null}})
       }});
       if (response.ok && !finalRestore) {{
         if (stage === 'restored') sessionStorage.setItem('restoreCount', String(restored + 1));
@@ -160,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         result = json.loads(self.rfile.read(n))
         ack = threading.Event()
         self.server.checkpoints.put((result, ack))
-        self.send_response(204 if ack.wait(8) else 504)
+        self.send_response(204 if ack.wait(30) else 504)
         self.end_headers()
 
 
@@ -283,7 +284,82 @@ def windows_drag(hwnd: int, grip: list[float]):
     return windows_position(hwnd)
 
 
-def run(binary: Path, *, legacy: bool):
+def windows_desktop_pin(hwnd, pin):
+    """Switch desktops only in the disposable GitHub-hosted Windows client."""
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert not pin["disabled"], pin
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+    u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    u32.GetDpiForWindow.restype = wintypes.UINT
+    u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    u32.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
+    u32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+
+    def key(*keys):
+        for vk in keys:
+            u32.keybd_event(vk, 0, 0, 0)
+        for vk in reversed(keys):
+            u32.keybd_event(vk, 0, 2, 0)
+
+    def visible():
+        flags = wintypes.DWORD()
+        assert dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(flags), ctypes.sizeof(flags)) == 0
+        return (flags.value & 2) == 0  # DWM_CLOAKED_SHELL
+
+    def expect(wanted):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if visible() == wanted:
+                return
+            time.sleep(.15)
+        raise AssertionError(f"Mini shell visibility expected {wanted}, observed {visible()}")
+
+    def click_pin():
+        scale = (u32.GetDpiForWindow(hwnd) or 96) / 96
+        point = wintypes.POINT(*(round(value * scale) for value in pin["point"]))
+        assert u32.ClientToScreen(hwnd, ctypes.byref(point))
+        assert u32.SetCursorPos(point.x, point.y)
+        u32.mouse_event(2, 0, 0, 0, 0)
+        u32.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(.8)
+
+    control, win, left, right = 0x11, 0x5B, 0x25, 0x27
+    assert visible()
+    created = False
+    on_new = False
+    try:
+        key(control, win, ord("D"))
+        created = on_new = True
+        expect(False)  # prove that an unpinned Mini really disappears here
+        key(control, win, left)
+        on_new = False
+        expect(True)
+        click_pin()
+        key(control, win, right)
+        on_new = True
+        time.sleep(1.2)
+        expect(True)
+        key(control, win, left)
+        on_new = False
+        time.sleep(.5)
+        click_pin()
+        key(control, win, right)
+        on_new = True
+        expect(False)
+        print("Windows client: pin kept Mini visible across two desktops; unpin restored normal scope", flush=True)
+    finally:
+        if created:
+            if not on_new:
+                key(control, win, right)
+                time.sleep(.5)
+            key(control, win, 0x73)  # F4 closes only the new synthetic desktop
+            time.sleep(.6)
+
+
+def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
     # Bind before launch: fail closed if another dashboard owns the real port.
     with ThreadingHTTPServer(("127.0.0.1", 8877), Handler) as server, tempfile.TemporaryDirectory(
         prefix="owlet-native-fixture-"
@@ -329,6 +405,8 @@ def run(binary: Path, *, legacy: bool):
                                                 if pin["disabled"] else "Show on all desktops"), pin
                         if mini_position is None:
                             assert_bottom_right(hwnd)
+                            if virtual_desktop:
+                                windows_desktop_pin(hwnd, pin)
                             mini_position = windows_drag(hwnd, result["drag"])
                         else:
                             assert_position(hwnd, mini_position)
@@ -375,9 +453,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--virtual-desktop", action="store_true")
     args = parser.parse_args()
     if sys.platform == "win32":
         # Keep GetWindowRect, ClientToScreen and SetCursorPos in the same
         # coordinate space even when a runner's display scaling is not 100%.
         ctypes.WinDLL("user32").SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    run(args.binary.resolve(), legacy=args.legacy)
+    run(args.binary.resolve(), legacy=args.legacy, virtual_desktop=args.virtual_desktop)

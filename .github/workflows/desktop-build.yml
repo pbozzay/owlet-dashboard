@@ -103,3 +103,26 @@ jobs:
           name: macos-desktop-test-app
           path: ${{ runner.temp }}/owlet-dashboard-macos.zip
           if-no-files-found: error
+  verify-windows-client-pin:
+    name: Verify pin on Windows 11 client
+    if: github.ref == 'refs/heads/feature/desktop-mini-mode'
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-test-app
+      - name: Switch two disposable desktops and verify the direct pin
+        shell: pwsh
+        run: |
+          Expand-Archive owlet-dashboard-windows.zip -DestinationPath test-app
+          python desktop/ci/smoke_mini.py test-app/owlet-dashboard-desktop.exe --virtual-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
