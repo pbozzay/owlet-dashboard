@@ -74,6 +74,8 @@ jobs:
           Copy-Item 'desktop/dist/owlet-server.exe' $dest
           python desktop/ci/smoke_mini.py "$dest/owlet-dashboard-desktop.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python desktop/ci/smoke_mini.py "$dest/owlet-dashboard-desktop.exe" --legacy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "$dest/*" -DestinationPath "$env:RUNNER_TEMP/owlet-dashboard-windows.zip"
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -91,6 +93,7 @@ jobs:
           bundle="target/release/bundle/macos/Owlet Dashboard.app"
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")"
           python ../ci/smoke_mini.py "$bundle/Contents/MacOS/$executable"
+          python ../ci/smoke_mini.py "$bundle/Contents/MacOS/$executable" --legacy
           ditto -c -k --keepParent "target/release/bundle/macos/Owlet Dashboard.app" "${RUNNER_TEMP}/owlet-dashboard-macos.zip"
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4

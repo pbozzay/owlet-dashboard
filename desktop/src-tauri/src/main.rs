@@ -244,18 +244,8 @@ fn main() {
                         let _ = win.navigate(url);
                     }
                 } else if id == "mini-mode" {
-                    // Script only on the current page: no native capability is
-                    // added to a connected server. Old servers safely stay full-size.
-                    let _ = win.eval(r#"
-                        if (location.pathname === '/desktop/mini') {
-                            const expand = document.getElementById('miniExpand');
-                            if (expand) expand.click(); else location.assign('/');
-                        } else if (typeof window.owletOpenMiniMode === 'function') {
-                            window.owletOpenMiniMode();
-                        } else {
-                            alert('Mini Mode is available on the dashboard after your server is updated.');
-                        }
-                    "#);
+                    // Click the same toolbar/restore control as the user.
+                    let _ = win.eval("window.owletDesktopToggleMini?.()");
                 } else if id == "reload" {
                     let _ = win.eval("location.reload()");
                 }
@@ -288,8 +278,12 @@ fn main() {
             // one that proves an update actually landed. Runs before page scripts.
             let version = app.package_info().version.to_string();
             let inject = format!(
-                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;",
-                serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into())
+                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;\n{}\ninstallOwletMiniEntry({}, function () {{ {} }});",
+                serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into()),
+                include_str!("mini-entry.js"),
+                serde_json::to_string(include_str!("../../../app/static/mini.css"))
+                    .unwrap_or_else(|_| "\"\"".into()),
+                include_str!("../../../app/static/mini.js")
             );
             let window = tauri::WebviewWindowBuilder::new(
                 app,

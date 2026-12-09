@@ -113,3 +113,6 @@ python desktop/ci/smoke_mini.py /path/to/desktop-executable
 The harness refuses to start if the desktop port is in use. It does not change
 the deployed server or use Owlet data. Connected Mini Mode needs the same
 feature on the remote dashboard server as well as in the desktop client.
+
+### Mini Mode
+Click **Mini** in the upper-right dashboard toolbar (or **View → Toggle Mini Mode**). **Full dashboard** restores the same window. The desktop app can display Mini Mode on an older dashboard that supports the authenticated accounts, devices, readings, and notifications APIs. It keeps the selected account and sock, and omits older-server samples if freshness, device, or source metadata cannot be verified. No server upgrade is needed with those APIs in place. Mini Mode remains supplemental to Owlet's base station and official notifications.

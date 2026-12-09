@@ -13,7 +13,23 @@
     return "Updated " + Math.max(0, Math.floor(age / 1000)) + "s ago";
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { readingStatus: readingStatus };
+  // The old readings API can return recent history rows. Inspect source metadata
+  // on the one candidate, and fail closed on missing metadata or a different sock.
+  function legacyReading(row, serial) {
+    if (!row || row.device_serial !== serial || !row.raw || typeof row.raw !== "object" ||
+        row.raw.source === "owlet_history_backfill") return null;
+    var oxygen = row.oxygen_saturation, heart = row.heart_rate;
+    var hasVitals = Number.isFinite(oxygen) || Number.isFinite(heart);
+    return {
+      recorded_at: row.recorded_at, oxygen: oxygen, heart_rate: heart, battery: row.battery,
+      reporting: hasVitals && !row.sock_off && !row.sock_disconnected &&
+        !(Number.isFinite(oxygen) && oxygen <= 0) && !(Number.isFinite(heart) && heart <= 0)
+    };
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { readingStatus: readingStatus, legacyReading: legacyReading };
+  }
   if (typeof document === "undefined") return;
 
   var byId = function (id) { return document.getElementById(id); };
@@ -30,6 +46,67 @@
   var scope = new URLSearchParams();
   if (account) scope.set("account", account);
   if (device) scope.set("device", device);
+
+  var legacy = Boolean(document.querySelector("[data-legacy-mini]"));
+  var legacyDevice = null;
+  var legacyInterval = 5;
+  async function legacyJson(path, params, signal) {
+    var response = await fetch(path + "?" + params, {
+      cache: "no-store", redirect: "error", signal: signal
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 401 || response.status === 403
+        ? "Sign in again in the full dashboard" : "Dashboard unavailable");
+    }
+    return response.json();
+  }
+
+  async function fetchLegacy(signal) {
+    // Resolve a single account and device before showing any values. Never
+    // combine vitals and alerts across accounts or switch socks during a visit.
+    if (!legacyDevice) {
+      var accounts = (await legacyJson("/api/accounts", "", signal)).accounts;
+      if (!Array.isArray(accounts)) throw new Error("Dashboard unavailable");
+      var selected = account ? accounts.find(function (a) { return String(a.id) === account; }) :
+        accounts.length === 1 ? accounts[0] : null;
+      if (!selected || !/^[1-9][0-9]*$/.test(String(selected.id))) {
+        throw new Error("Choose an account in the full dashboard");
+      }
+      if (selected.status === "disconnected") throw new Error("Owlet account disconnected");
+      scope.set("account", selected.id);
+      var devices = (await legacyJson("/api/devices", scope, signal)).devices;
+      if (!Array.isArray(devices)) throw new Error("Dashboard unavailable");
+      var socks = devices.filter(function (d) { return String(d.account_id) === String(selected.id); });
+      var sock = device ? socks.find(function (d) { return d.serial === device; }) :
+        socks.length === 1 ? socks[0] : null;
+      if (!sock || !sock.serial) {
+        throw new Error(socks.length ? "Choose a sock in the full dashboard" : "Waiting for a reading…");
+      }
+      legacyDevice = sock.serial;
+      legacyInterval = Number(selected.poll_interval_seconds) || 5;
+      scope.set("device", legacyDevice);
+    }
+    var readings = new URLSearchParams(scope);
+    readings.set("hours", "1");
+    readings.set("limit", "1");
+    readings.set("include_raw", "true");
+    var notifications = new URLSearchParams(scope);
+    notifications.set("hours", "1");
+    notifications.set("limit", "1");
+    var pair = await Promise.all([
+      legacyJson("/api/readings", readings, signal),
+      legacyJson("/api/notifications", notifications, signal)
+    ]);
+    if (!Array.isArray(pair[0]) || !Array.isArray(pair[1].items)) {
+      throw new Error("Dashboard unavailable");
+    }
+    var notice = pair[1].items[0];
+    return {
+      reading: legacyReading(pair[0][0], legacyDevice),
+      latest_notification: notice && notice.device_serial === legacyDevice ? notice : null,
+      poll_interval_seconds: legacyInterval
+    };
+  }
 
   function paint() {
     var now = Date.now();
@@ -55,26 +132,30 @@
     var controller = new AbortController();
     var timeout = setTimeout(function () { controller.abort(); }, 4500);
     try {
-      var response = await fetch("/api/mini?" + scope, { cache: "no-store", signal: controller.signal });
-      if (!response.ok) {
-        failure = response.status === 401 ? "Sign in again in the full dashboard" :
-          response.status === 409 ? "Choose an account in the full dashboard" :
-            response.status === 404 ? "Account or server version unavailable" : "Dashboard unavailable";
-        sample = null;
-        alert = null;
-        pollDelay = 10000;
+      var payload;
+      if (legacy) {
+        payload = await fetchLegacy(controller.signal);
       } else {
-        var payload = await response.json();
-        sample = payload.reading;
-        // With no explicit device, pin the first sample's sock for this visit.
-        if (sample && sample.device && !scope.has("device")) scope.set("device", sample.device);
-        alert = payload.latest_notification;
-        interval = Number(payload.poll_interval_seconds) || 5;
-        pollDelay = Math.min(15000, Math.max(5000, interval * 1000));
-        failure = null;
+        var response = await fetch("/api/mini?" + scope, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) {
+          throw new Error(response.status === 401 ? "Sign in again in the full dashboard" :
+            response.status === 409 ? "Choose an account in the full dashboard" :
+              response.status === 404 ? "Account or server version unavailable" : "Dashboard unavailable");
+        }
+        payload = await response.json();
       }
-    } catch (_) {
-      failure = "Dashboard unavailable";
+      sample = payload.reading;
+      // With no explicit device, pin the first sample's sock for this visit.
+      if (sample && sample.device && !scope.has("device")) scope.set("device", sample.device);
+      alert = payload.latest_notification;
+      interval = Number(payload.poll_interval_seconds) || 5;
+      pollDelay = Math.min(15000, Math.max(5000, interval * 1000));
+      failure = null;
+    } catch (err) {
+      const statuses = ["Sign in again in the full dashboard", "Choose an account in the full dashboard",
+        "Account or server version unavailable", "Owlet account disconnected",
+        "Choose a sock in the full dashboard", "Waiting for a reading…"];
+      failure = statuses.includes(err?.message) ? err.message : "Dashboard unavailable";
       sample = null;
       alert = null;
       pollDelay = 10000;

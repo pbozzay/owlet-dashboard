@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from datetime import datetime, timezone
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,34 +19,40 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 PAGES = {
-    "/": ("full", "/desktop/mini", "Mini Mode"),
-    "/desktop/mini": ("mini", "/data", "Full dashboard"),
-    "/data": ("restored", "", "Restored"),
+    "/": "full",
+    "/desktop/mini": "mini",
 }
 
 # Report view size only after the native resize has settled. The harness then
 # verifies the same window's WS_EX_TOPMOST on Windows before allowing the
 # synthetic page to click the next link. No remote debugging endpoint needed.
 PAGE = """<!doctype html><meta charset=utf-8><title>Owlet Dashboard</title>
-<a id="next" href="{target}">{label}</a>
+{markup}
 <script>
-const stage = {stage};
+const phase = {stage};
+const legacy = {legacy};
 async function go() {{
   const baseline = Number(sessionStorage.getItem('baseline') || 0);
+  const stage = phase === 'full' && baseline ? 'restored' : phase;
   const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {{
     const ok = stage === 'full' ? innerWidth >= 700 :
       stage === 'mini' ? innerWidth <= 500 && innerWidth < baseline :
         Math.abs(innerWidth - baseline) <= 20;
-    if (window.__OWLET_MINI_MODE__ && ok) {{
+    const control = document.querySelector(stage === 'mini' ? '#miniExpand' : '#desktopMiniEntry');
+    const dataOk = !legacy || stage !== 'mini' ||
+      (document.querySelector('#miniOxygen')?.textContent === '97%' &&
+       document.querySelector('#miniAlert')?.textContent.includes('Fixture alert'));
+    if (window.__OWLET_MINI_MODE__ && ok && control && dataOk) {{
       if (stage === 'full') sessionStorage.setItem('baseline', innerWidth);
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
         body: JSON.stringify({{stage, width: innerWidth, height: innerHeight}})
       }});
-      if (response.ok && stage !== 'restored') document.querySelector('#next').click();
+      if (response.ok && stage !== 'restored') control.click();
       return;
     }}
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -61,14 +68,49 @@ window.addEventListener('load', go, {{once:true}});
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in PAGES:
+        request = urlsplit(self.path)
+        query = parse_qs(request.query)
+        path = request.path
+        legacy = self.server.legacy
+        now = datetime.now(timezone.utc).isoformat()
+        api = {
+            "/api/accounts": {"accounts": [{"id": 42, "status": "active", "poll_interval_seconds": 5}]},
+            "/api/devices": {"devices": [{"account_id": 42, "serial": "fixture-sock"}]},
+            "/api/readings": [{"device_serial": "fixture-sock", "recorded_at": now,
+                               "oxygen_saturation": 97, "heart_rate": 118, "battery": 52, "raw": {}}],
+            "/api/notifications": {"items": [{"device_serial": "fixture-sock", "recorded_at": now,
+                                            "severity": "warning", "title": "Fixture alert"}]},
+        }
+        if legacy and path in api:
+            if path != "/api/accounts" and query.get("account") != ["42"]:
+                self.send_error(400, "Account scope was lost")
+                return
+            if path in {"/api/readings", "/api/notifications"} and query.get("device") != ["fixture-sock"]:
+                self.send_error(400, "Device scope was lost")
+                return
+            if path == "/api/readings" and (query.get("limit") != ["1"] or query.get("include_raw") != ["true"]):
+                self.send_error(400, "Reading query must be bounded and carry provenance")
+                return
+            self.respond(200, "application/json", json.dumps(api[path]).encode())
+            return
+        if path not in PAGES:
             self.send_error(404)
             return
-        stage, target, label = PAGES[self.path]
-        data = PAGE.format(stage=json.dumps(stage), target=target, label=label).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        stage = PAGES[path]
+        if stage == "full":
+            markup = '<header id="profileMenuWrap"></header>'
+        elif legacy:
+            markup = '<p>Not found</p>'
+        else:
+            markup = '<a id="miniExpand" href="/">Full dashboard</a>'
+        data = PAGE.format(stage=json.dumps(stage), legacy=json.dumps(legacy), markup=markup).encode()
+        self.respond(404 if legacy and stage == "mini" else 200, "text/html; charset=utf-8", data)
+
+    def respond(self, status, kind, data):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -119,11 +161,12 @@ def windows_frame(pid: int) -> tuple[int, bool] | None:
     return found[0] if found else None
 
 
-def run(binary: Path):
+def run(binary: Path, *, legacy: bool):
     # Bind before launch: fail closed if another dashboard owns the real port.
     with ThreadingHTTPServer(("127.0.0.1", 8877), Handler) as server, tempfile.TemporaryDirectory(
         prefix="owlet-native-fixture-"
     ) as temp:
+        server.legacy = legacy
         server.checkpoints = queue.Queue()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -176,5 +219,6 @@ def run(binary: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--legacy", action="store_true")
     args = parser.parse_args()
-    run(args.binary.resolve())
+    run(args.binary.resolve(), legacy=args.legacy)
