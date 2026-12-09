@@ -47,7 +47,8 @@ async function go() {{
     const control = document.querySelector(stage === 'mini' ? '#miniExpand' : '#desktopMiniEntry');
     const dataOk = stage !== 'mini' ||
       (document.querySelector('#miniOxygen')?.textContent === '97%' &&
-       document.querySelector('#miniAlert')?.textContent.includes('Fixture alert'));
+       document.querySelector('#miniAlert')?.textContent.includes('Fixture alert') &&
+       document.querySelector('#miniTitle')?.textContent === 'Taylor’s Owlet');
     const grip = document.querySelector('[data-mini-drag] > b')?.getBoundingClientRect();
     const drag = grip ? [grip.x + grip.width / 2, grip.y + grip.height / 2] : null;
     if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
@@ -91,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         legacy = self.server.legacy
         now = datetime.now(timezone.utc).isoformat()
         api = {
-            "/api/accounts": {"accounts": [{"id": 42, "status": "active", "poll_interval_seconds": 5}]},
+            "/api/accounts": {"accounts": [{"id": 42, "status": "active", "poll_interval_seconds": 5,
+                                           "dashboard_preferences": {"baby_name": "Taylor"}}]},
             "/api/devices": {"devices": [{"account_id": 42, "serial": "fixture-sock"}]},
             "/api/readings": [{"device_serial": "fixture-sock", "recorded_at": now,
                                "oxygen_saturation": 97, "heart_rate": 118, "battery": 52, "raw": {}}],
@@ -106,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
                 "poll_interval_seconds": 5,
             }).encode())
             return
-        if legacy and path in api:
+        if path == "/api/accounts" or (legacy and path in api):
             if path != "/api/accounts" and query.get("account") != ["42"]:
                 self.send_error(400, "Account scope was lost")
                 return

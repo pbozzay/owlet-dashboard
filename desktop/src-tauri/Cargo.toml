@@ -18,7 +18,7 @@ serde_json = "1"
 webview2-com = "0.38"
 # SetCurrentProcessExplicitAppUserModelID: without it, Windows drops our toasts
 # because the process AUMID doesn't match the installer's shortcut AUMID.
-windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation"] }
+windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # We call this crate directly instead of tauri-plugin-notification: the plugin
 # routes through notify-rust, whose show() registers activation handlers on a
 # spawned task and swallows the error, and the toast never actually appears.

@@ -10,7 +10,7 @@ def mini_page(return_to: str) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mini Mode · Owlet Dashboard</title>
+  <title>Owlet</title>
   {THEME_RESOLVER}
   <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/mini.css">
@@ -18,7 +18,7 @@ def mini_page(return_to: str) -> str:
 </head>
 <body class="themed">
   <main class="mini-card">
-    <header><b>Mini Mode</b><a id="miniExpand" href="{escape(return_to, quote=True)}">Full dashboard ↗</a></header>
+    <header><b>Owlet</b><a id="miniExpand" href="{escape(return_to, quote=True)}">Full dashboard ↗</a></header>
     <p id="miniStatus" role="status">Waiting for a reading…</p>
     <div class="mini-vitals">
       <div><span>Oxygen</span><strong id="miniOxygen">—</strong></div>

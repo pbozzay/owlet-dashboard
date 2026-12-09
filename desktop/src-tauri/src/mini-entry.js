@@ -21,9 +21,23 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
     const header = expand.closest("header") || expand.parentElement;
     header.title = "Drag this header to move Mini Mode";
     header.dataset.miniDrag = "true";
-    if (windows) {
-      header.style.setProperty("app-region", "drag");
-      header.style.setProperty("-webkit-app-region", "drag");
+    const label = header.querySelector("b");
+    if (label) {
+      label.id = "miniTitle";
+      label.textContent = "Owlet";
+      const account = at.searchParams.get("account") || sessionStorage.getItem("owletViewAccount");
+      fetch("/api/accounts", { cache: "no-store", redirect: "error" }).then(response => {
+        if (!response.ok) throw Error("Profile unavailable");
+        return response.json();
+      }).then(data => {
+        const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+        const selected = account ? accounts.find(a => String(a.id) === account) :
+          accounts.length === 1 ? accounts[0] : null;
+        const baby = selected?.dashboard_preferences?.baby_name;
+        if (typeof baby === "string" && baby.trim()) {
+          label.textContent = Array.from(baby.trim()).slice(0, 32).join("") + "’s Owlet";
+        }
+      }).catch(() => {});
     }
     expand.setAttribute("aria-label", "Full dashboard");
     expand.title = "Restore full dashboard (Esc)";
@@ -33,6 +47,10 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
     header.addEventListener("mousedown", event => {
       if (!event.isTrusted || event.button !== 0 || event.target.closest("a,button,input")) return;
       event.preventDefault();
+      if (windows && window.chrome?.webview) {
+        window.chrome.webview.postMessage("owlet:desktop:mini-drag");
+        return;
+      }
       const title = document.title;
       document.title = "owlet:desktop:mini-drag";
       setTimeout(() => {
@@ -62,7 +80,7 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
       const view = document.createElement("main");
       view.className = "mini-card";
       view.dataset.bundledMini = "true";
-      view.innerHTML = '<header><b>Mini Mode</b><span class="mini-tools">' +
+      view.innerHTML = '<header><b>Owlet</b><span class="mini-tools">' +
         '<button type="button" class="mini-icon" id="miniPin" title="Pin across Windows desktops" aria-label="Pin across Windows desktops">' +
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5-3 1-3 5 1 3-2 2-4-4-4 4-1-1 4-4-4-4 2-2 3 1 5-3z"/></svg></button>' +
         '<button type="button" class="mini-icon" id="miniSettings" title="Mini Mode settings" aria-label="Mini Mode settings">' +

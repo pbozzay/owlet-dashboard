@@ -32,24 +32,88 @@ struct FullWindow {
 #[derive(Default)]
 struct ViewMode(Mutex<Option<FullWindow>>, Mutex<Option<tauri::LogicalSize<f64>>>);
 
-/// Set WebView2's CSS non-client support before interactive navigation.
-/// Settings9 applies this property only on the *next* navigation. Leave it
-/// enabled; our initialization script only marks the compact page's header.
+/// The Windows player follows the physical pointer only while the primary
+/// button is held after a drag on its header. No navigation or IPC capability.
 #[cfg(windows)]
-fn enable_windows_drag_regions(win: &tauri::WebviewWindow) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
-    use windows::core::Interface;
+fn start_windows_mini_drag(win: tauri::WebviewWindow) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    static DRAGGING: AtomicBool = AtomicBool::new(false);
+
+    let held = || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+    let mut origin = POINT::default();
+    let Ok(position) = win.outer_position() else { return };
+    if !held() || unsafe { GetCursorPos(&mut origin) }.is_err()
+        || DRAGGING.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    log_line("Windows Mini header drag started");
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut last = origin;
+        while held() && std::time::Instant::now() < deadline
+            && win.state::<ViewMode>().0.lock().unwrap().is_some()
+        {
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                break;
+            }
+            if (cursor.x, cursor.y) != (last.x, last.y) {
+                let next = tauri::PhysicalPosition::new(
+                    position.x.saturating_add(cursor.x.saturating_sub(origin.x)),
+                    position.y.saturating_add(cursor.y.saturating_sub(origin.y)),
+                );
+                if win.set_position(next).is_err() {
+                    break;
+                }
+                last = cursor;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        DRAGGING.store(false, Ordering::Release);
+    });
+}
+
+#[cfg(windows)]
+fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
+    use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
+    use windows::core::PWSTR;
+    let app = win.app_handle().clone();
     if let Err(err) = win.with_webview(move |view| {
-        let update = || -> windows::core::Result<()> {
-            let settings = unsafe { view.controller().CoreWebView2()?.Settings()? };
-            let settings = settings.cast::<ICoreWebView2Settings9>()?;
-            unsafe { settings.SetIsNonClientRegionSupportEnabled(true) }
+        let install = || -> windows::core::Result<()> {
+            let webview = unsafe { view.controller().CoreWebView2()? };
+            let mut token = 0;
+            let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut value = PWSTR::null();
+                if unsafe { args.TryGetWebMessageAsString(&mut value) }.is_err()
+                    || take_pwstr(value) != MINI_DRAG_SIGNAL
+                {
+                    return Ok(());
+                }
+                let mut source = PWSTR::null();
+                unsafe { args.Source(&mut source)? };
+                let Ok(url) = tauri::Url::parse(&take_pwstr(source)) else { return Ok(()) };
+                if !matches!(url.path(), MINI_PATH | MINI_LEGACY_PATH) {
+                    return Ok(());
+                }
+                let Some(win) = app.get_webview_window("main") else { return Ok(()) };
+                let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
+                if is_mini {
+                    start_windows_mini_drag(win);
+                }
+                Ok(())
+            }));
+            unsafe { webview.add_WebMessageReceived(&handler, &mut token) }
         };
-        if let Err(err) = update() {
-            log_line(&format!("WebView2 Mini Mode drag regions unavailable: {err}"));
+        if let Err(err) = install() {
+            log_line(&format!("WebView2 Mini header drag unavailable: {err}"));
         }
     }) {
-        log_line(&format!("could not configure Mini Mode drag regions: {err}"));
+        log_line(&format!("could not install Mini header drag: {err}"));
     }
 }
 
@@ -350,7 +414,7 @@ fn main() {
             .on_document_title_changed(|win, title| {
                 // A title signal stays inside the WebView: no network navigation,
                 // no remote IPC capability, and nothing beyond moving Mini Mode.
-                if title != MINI_DRAG_SIGNAL {
+                if cfg!(windows) || title != MINI_DRAG_SIGNAL {
                     return;
                 }
                 let app = win.app_handle().clone();
@@ -376,7 +440,7 @@ fn main() {
                 Ok(win) => {
                     log_line("window created");
                     #[cfg(windows)]
-                    enable_windows_drag_regions(&win);
+                    install_windows_mini_drag(&win);
                     let _ = win.set_focus();
                     // Quiet self-update: check shortly after launch so a new
                     // release installs without the user hunting for it. Silent —

@@ -112,7 +112,6 @@ body.desktop-mini-player::after {
   .desktop-mini-player #miniExpand span { display: none; }
   .desktop-mini-player .mini-vitals strong { font-size: .85rem; }
 }
-.desktop-mini-player [data-mini-drag] a, .desktop-mini-player [data-mini-drag] button {
-  app-region: no-drag;
-  -webkit-app-region: no-drag;
+.desktop-mini-player #miniTitle {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
