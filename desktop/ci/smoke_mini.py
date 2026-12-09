@@ -28,7 +28,7 @@ PAGES = {
 # Report view size only after the native resize has settled. The harness then
 # verifies the same window's WS_EX_TOPMOST on Windows before allowing the
 # synthetic page to click the next link. No remote debugging endpoint needed.
-PAGE = """<!doctype html><meta charset=utf-8><title>Owlet fixture</title>
+PAGE = """<!doctype html><meta charset=utf-8><title>Owlet Dashboard</title>
 <a id="next" href="{target}">{label}</a>
 <script>
 const stage = {stage};
@@ -94,6 +94,8 @@ def windows_frame(pid: int) -> tuple[int, bool] | None:
     u32.IsWindowVisible.argtypes = [wintypes.HWND]
     u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     u32.GetWindowLongW.restype = wintypes.LONG
+    u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u32.GetWindowTextW.restype = ctypes.c_int
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -101,13 +103,19 @@ def windows_frame(pid: int) -> tuple[int, bool] | None:
         owner = wintypes.DWORD()
         u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         if owner.value == pid and u32.IsWindowVisible(hwnd):
-            found.append((hwnd, bool(u32.GetWindowLongW(hwnd, -20) & 0x8)))
+            title = ctypes.create_unicode_buffer(256)
+            u32.GetWindowTextW(hwnd, title, len(title))
+            # The process can also have visible framework helper windows.
+            # Match the dashboard's caption, then assert the same HWND
+            # survives all three states and actually changes topmost style.
+            if title.value == "Owlet Dashboard":
+                found.append((hwnd, bool(u32.GetWindowLongW(hwnd, -20) & 0x8)))
         return True
 
     u32.EnumWindows.argtypes = [type(visit), wintypes.LPARAM]
     u32.EnumWindows(visit, 0)
     if len(found) > 1:
-        raise AssertionError(f"Expected one visible desktop window, got {len(found)}")
+        raise AssertionError(f"Expected one visible Owlet Dashboard window, got {len(found)}")
     return found[0] if found else None
 
 
