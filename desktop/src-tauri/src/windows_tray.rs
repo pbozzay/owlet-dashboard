@@ -359,6 +359,11 @@ async fn watch(win: WebviewWindow, page: Url, since_ms: i64, generation: u64) ->
     // Cookies stay in this process. Requests use the same origin; redirects
     // are forbidden, so a different origin never receives the cookie header.
     log_line("background session ready; creating HTTP client");
+    // Reqwest uses rustls-no-provider through the updater in this binary.
+    // An updater check may not have installed its provider yet.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(6))
         .redirect(reqwest::redirect::Policy::none());
     // Local collector traffic must never block in Windows proxy discovery or

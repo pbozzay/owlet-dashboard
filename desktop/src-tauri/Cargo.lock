@@ -2201,6 +2201,7 @@ version = "0.1.14"
 dependencies = [
  "chrono",
  "reqwest",
+ "rustls",
  "serde_json",
  "tauri",
  "tauri-build",
