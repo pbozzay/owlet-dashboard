@@ -15,7 +15,7 @@ use tauri_plugin_shell::ShellExt;
 
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 const MINI_PATH: &str = "/desktop/mini";
-const MINI_DRAG_PATH: &str = "/desktop/mini/_drag";
+const MINI_DRAG_SIGNAL: &str = "owlet:desktop:mini-drag";
 
 struct ServerProcess(Mutex<Option<CommandChild>>);
 
@@ -303,7 +303,6 @@ fn main() {
                     .unwrap_or_else(|_| "\"\"".into()),
                 include_str!("../../../app/static/mini.js")
             );
-            let drag_app = app.handle().clone();
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -314,34 +313,27 @@ fn main() {
             .center()
             .focused(true)
             .initialization_script(&inject)
-            .on_navigation(move |url| {
-                if url.path() != MINI_DRAG_PATH {
-                    return true;
+            .on_document_title_changed(|win, title| {
+                // A title signal stays inside the WebView: no network navigation,
+                // no remote IPC capability, and nothing beyond moving Mini Mode.
+                if title != MINI_DRAG_SIGNAL {
+                    return;
                 }
-                // The private navigation is always consumed locally. This is
-                // window movement only, never an IPC grant to the web page.
-                if url.query().is_none() && url.fragment().is_none()
-                    && matches!(url.scheme(), "http" | "https")
-                {
-                    let origin = url.origin();
-                    let app = drag_app.clone();
-                    let _ = drag_app.run_on_main_thread(move || {
-                        let Some(win) = app.get_webview_window("main") else { return };
-                        let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
-                        if is_mini && win.url().is_ok_and(|page| {
-                            page.path() == MINI_PATH && page.origin() == origin
-                        }) {
-                            if let Err(err) = win.start_dragging() {
-                                log_line(&format!("could not drag Mini Mode: {err}"));
-                            }
+                let app = win.app_handle().clone();
+                let _ = app.run_on_main_thread(move || {
+                    let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
+                    if is_mini && win.url().is_ok_and(|page| {
+                        page.path() == MINI_PATH && matches!(page.scheme(), "http" | "https")
+                    }) {
+                        if let Err(err) = win.start_dragging() {
+                            log_line(&format!("could not drag Mini Mode: {err}"));
                         }
-                    });
-                }
-                false
+                    }
+                });
             })
             .on_page_load(|win, payload| {
                 use tauri::webview::PageLoadEvent;
-                if payload.event() == PageLoadEvent::Finished && payload.url().path() != MINI_DRAG_PATH {
+                if payload.event() == PageLoadEvent::Finished {
                     sync_view_mode(&win, payload.url().path() == MINI_PATH);
                 }
             })

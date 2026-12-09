@@ -32,7 +32,11 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
     header.addEventListener("mousedown", event => {
       if (!event.isTrusted || event.button !== 0 || event.target.closest("a,button,input")) return;
       event.preventDefault();
-      location.assign(new URL("/desktop/mini/_drag", at.origin));
+      const title = document.title;
+      document.title = "owlet:desktop:mini-drag";
+      setTimeout(() => {
+        if (document.title === "owlet:desktop:mini-drag") document.title = title;
+      }, 160);
     });
     document.addEventListener("keydown", event => {
       if (event.key === "Escape" && !event.defaultPrevented) {
