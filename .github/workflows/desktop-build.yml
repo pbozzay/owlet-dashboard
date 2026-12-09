@@ -63,16 +63,17 @@ jobs:
         # Branch checks do not publish updates or require production signing keys.
         run: npx --yes @tauri-apps/cli@^2 build --no-bundle --config tauri.test.conf.json
       - if: runner.os == 'Windows'
-        name: Smoke-test Windows pinning and restore
-        run: python desktop/ci/smoke_mini.py desktop/src-tauri/target/release/owlet-dashboard-desktop.exe
-      - if: runner.os == 'Windows'
-        name: Stage portable Windows test app
+        name: Smoke-test and package the portable Windows test app
         shell: pwsh
         run: |
-          $src = 'desktop/src-tauri/target/release'
           $dest = Join-Path $env:RUNNER_TEMP 'owlet-windows-test'
           New-Item -ItemType Directory $dest | Out-Null
-          Copy-Item "$src/owlet-dashboard-desktop.exe","$src/owlet-server.exe" $dest
+          Copy-Item 'desktop/src-tauri/target/release/owlet-dashboard-desktop.exe' $dest
+          # The no-bundle build doesn't stage external binaries. Use the
+          # exact Python executable created by the PyInstaller build step.
+          Copy-Item 'desktop/dist/owlet-server.exe' $dest
+          python desktop/ci/smoke_mini.py "$dest/owlet-dashboard-desktop.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "$dest/*" -DestinationPath "$env:RUNNER_TEMP/owlet-dashboard-windows.zip"
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
