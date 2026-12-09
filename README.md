@@ -280,3 +280,19 @@ Libraries I checked while scaffolding:
 - Add daily sleep rollups in a `sessions` table.
 - Add CSV export endpoint.
 - Add Grafana/Prometheus option if you want more powerful charts.
+
+### Try with sample data (desktop)
+
+Choose **Try with sample data** from the desktop setup screen (or **Instance → Switch server…**).
+The demo uses a temporary database and a separate loopback address, `http://localhost:8878`.
+It makes no Owlet API requests, has no live credentials, never opens your real database, and
+does not issue system alerts for synthetic readings. Use the demo controls to repeat a simulated oxygen drop,
+disconnect, low battery, or recovery; readings also update on their own. Exit sample mode to
+return to your existing desktop setup. Closing the desktop's collector discards the sample data.
+
+For UI and API testing from a development checkout with dependencies installed, run:
+```console
+python -m app.demo
+```
+Open `http://localhost:8878` (not `127.0.0.1:8878`). This standalone form does not run or change
+the live collector.

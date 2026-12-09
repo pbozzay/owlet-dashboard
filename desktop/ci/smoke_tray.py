@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from smoke_mini import windows_frame
 
@@ -190,14 +191,14 @@ def run(binary: Path, *, background: bool, use_button: bool = False):
 
 def run_owned(binary: Path):
     """Lifecycle regression with the actual packaged PyInstaller server."""
-    def listening():
+    def listening(port=8877):
         try:
-            with socket.create_connection(("127.0.0.1", 8877), timeout=0.2):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                 return True
         except OSError:
             return False
 
-    assert not listening(), "Fixture must not take over a preexisting server"
+    assert not listening() and not listening(8878), "Fixture must not take over a preexisting server"
     with tempfile.TemporaryDirectory(prefix="owlet-owned-server-fixture-") as temp:
         root = Path(temp) / "owlet-dashboard"
         root.mkdir()
@@ -225,13 +226,25 @@ def run_owned(binary: Path):
             processes = bundled_processes()
             roots = {p["ProcessId"] for p in processes if p["ParentProcessId"] == app.pid}
             assert roots and any(p["ParentProcessId"] in roots for p in processes), processes
+            opener = build_opener(ProxyHandler({}))
+            local = "http://127.0.0.1:8877"
+            demo = "http://localhost:8878"
+            assert b"Try with sample data" in opener.open(local + "/desktop", timeout=15).read()
+            with opener.open(Request(local + "/desktop/sample", data=b"",
+                                     headers={"Origin": local}), timeout=15) as response:
+                assert response.url == demo + "/" and b"SAMPLE DATA" in response.read()
+            with opener.open(demo + "/api/accounts", timeout=5) as response:
+                assert json.load(response)["accounts"][0]["display_name"] == "Sample sock"
+            with opener.open(local + "/api/accounts", timeout=5) as response:
+                assert json.load(response)["accounts"] == [], "Sample account leaked to live database"
             u32 = WinDLL("user32", use_last_error=True)
             u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
             assert u32.PostMessageW(frame[0], 0x0010, 0, 0), "Could not close owned-server desktop"
             assert app.wait(timeout=20) == 0, "Desktop failed to exit"
-            until(lambda: not listening(), "Owned server still listening after desktop exit", seconds=12)
+            until(lambda: not listening() and not listening(8878),
+                  "Owned collector or sample listener survived desktop exit", seconds=12)
             until(lambda: not bundled_processes(), "Owned PyInstaller processes still running", seconds=12)
-            print("Owned PyInstaller bootloader and server both exited; port 8877 released", flush=True)
+            print("Owned PyInstaller bootloader and server exited; live and sample ports released", flush=True)
         except Exception:
             log = root / "desktop.log"
             if log.exists():

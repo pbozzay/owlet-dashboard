@@ -589,6 +589,7 @@ SHELL_JS = """<script>
     return (t && t.core && typeof t.core.invoke === 'function') ? t.core.invoke : null;
   }
   function ensureNotifyPermission() {
+    if (window.__OWLET_SAMPLE_DATA__) return Promise.resolve('denied');
     // Windows has no per-app prompt: the native command works straight away,
     // so treat the desktop app as already granted.
     if (tauriInvoke()) return Promise.resolve('granted');
@@ -598,6 +599,7 @@ SHELL_JS = """<script>
     return Promise.resolve('Notification' in window ? Notification.permission : 'denied');
   }
   function pingDevice(title, body, tag) {
+    if (window.__OWLET_SAMPLE_DATA__) return;
     var invoke = tauriInvoke();
     if (invoke) {
       try { Promise.resolve(invoke('show_native_toast', { title: title, body: body })).catch(function () {}); }
@@ -611,6 +613,10 @@ SHELL_JS = """<script>
   function updateNotifHint() {
     var hint = byId('o2AlertHint');
     if (!hint) return;
+    if (window.__OWLET_SAMPLE_DATA__) {
+      hint.textContent = 'Sample alerts stay inside this window.';
+      return;
+    }
     if (tauriInvoke()) {
       hint.textContent = 'Crossing below rings the bell, shows a toast, and raises a Windows notification while the app is open.';
     } else if (!('Notification' in window)) {

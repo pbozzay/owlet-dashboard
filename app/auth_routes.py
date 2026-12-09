@@ -41,6 +41,9 @@ def set_session_cookie(response: Response, request: Request, raw_token: str) -> 
 
 
 async def current_user(request: Request) -> dict | None:
+    sample_user = getattr(request.app.state, "sample_user", None)
+    if sample_user is not None:
+        return sample_user
     raw = request.cookies.get(SESSION_COOKIE)
     if raw:
         user = await _auth(request).get_session_user(hash_token(raw))

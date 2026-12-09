@@ -24,6 +24,11 @@ const MINI_LEGACY_PATH: &str = "/desktop/mini";
 const MINI_DRAG_SIGNAL: &str = "owlet:desktop:mini-drag";
 const MINI_CLOSE_SIGNAL: &str = "owlet:desktop:mini-close";
 
+#[cfg(windows)]
+fn is_sample_origin(page: &tauri::Url) -> bool {
+    page.scheme() == "http" && page.host_str() == Some("localhost") && page.port() == Some(8878)
+}
+
 struct ServerProcess(Mutex<Option<CommandChild>>);
 
 struct FullWindow {
@@ -429,7 +434,10 @@ fn set_app_user_model_id(identifier: &str) {
 #[tauri::command]
 fn show_native_toast(app: tauri::AppHandle, title: String, body: String) {
     #[cfg(windows)]
-    if !windows_tray::is_hidden(&app) {
+    if !windows_tray::is_hidden(&app)
+        && app.get_webview_window("main").and_then(|win| win.url().ok())
+            .is_some_and(|page| !is_sample_origin(&page))
+    {
         windows_toast(&app, title, body, "dashboard alert");
     }
     #[cfg(not(windows))]
@@ -441,7 +449,18 @@ fn windows_toast(app: &tauri::AppHandle, title: String, body: String, reason: &'
     let app_id = app.config().identifier.clone();
     std::thread::spawn(move || {
         use tauri_winrt_notification::{Duration, Toast};
-        match Toast::new(&app_id).title(&title).text1(&body).duration(Duration::Short).show() {
+        // The first-close notice and a fresh reading can arrive together.
+        // Keep one writer per app identity so the Windows notification store
+        // does not race inserting two toasts (observed SQLITE_CONSTRAINT_UNIQUE).
+        static NATIVE_TOAST: Mutex<()> = Mutex::new(());
+        let _guard = NATIVE_TOAST.lock().unwrap_or_else(|err| err.into_inner());
+        let send = || Toast::new(&app_id).title(&title).text1(&body).duration(Duration::Short).show();
+        let mut result = send();
+        if result.as_ref().is_err_and(|err| format!("{err:?}").contains("SQLITE_CONSTRAINT_UNIQUE")) {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            result = send();
+        }
+        match result {
             Ok(()) => log_line(&format!("Windows toast delivered to the OS: {reason}")),
             Err(err) => log_line(&format!("Windows toast failed ({reason}): {err:?}")),
         }

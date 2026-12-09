@@ -3,6 +3,7 @@
 function installOwletMiniEntry(miniCss, startMiniData, windows) {
   const dashboardPaths = ["/", "/night", "/rhythms", "/data"];
   const at = new URL(location.href);
+  const sample = at.origin === "http://localhost:8878";
   const playerPath = "/desktop/mini/player";
   const mini = at.pathname === playerPath || at.pathname === "/desktop/mini";
   const byId = id => document.getElementById(id);
@@ -24,12 +25,13 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
     const label = header.querySelector("b");
     if (label) {
       label.id = "miniTitle";
-      label.textContent = "Owlet";
+      label.textContent = sample ? "Sample Owlet" : "Owlet";
       const account = at.searchParams.get("account") || sessionStorage.getItem("owletViewAccount");
       fetch("/api/accounts", { cache: "no-store", redirect: "error" }).then(response => {
         if (!response.ok) throw Error("Profile unavailable");
         return response.json();
       }).then(data => {
+        if (sample) return;
         const accounts = Array.isArray(data.accounts) ? data.accounts : [];
         const selected = account ? accounts.find(a => String(a.id) === account) :
           accounts.length === 1 ? accounts[0] : null;

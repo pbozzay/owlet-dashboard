@@ -65,10 +65,12 @@ def main() -> None:
 
     import uvicorn
 
+    from app.demo import DesktopSampleHost
     from app.main import create_app
 
+    local_desktop = os.environ["HOST"] == "127.0.0.1" and os.environ["PORT"] == str(DESKTOP_PORT)
     server = uvicorn.Server(uvicorn.Config(
-        create_app(),
+        create_app(desktop_sample=DesktopSampleHost() if local_desktop else None),
         host=os.environ["HOST"],
         port=int(os.environ["PORT"]),
         log_level="info",

@@ -164,7 +164,8 @@ pub fn menu(app: &AppHandle, id: &str) -> bool {
 }
 
 fn dashboard(page: &Url) -> bool {
-    matches!(page.scheme(), "http" | "https")
+    !crate::is_sample_origin(page)
+        && matches!(page.scheme(), "http" | "https")
         && page.host_str().is_some()
         && page.username().is_empty() && page.password().is_none()
         && matches!(page.path(), "/" | "/night" | "/rhythms" | "/data" | "/desktop/mini" | "/desktop/mini/player")
