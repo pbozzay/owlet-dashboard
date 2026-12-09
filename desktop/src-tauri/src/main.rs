@@ -171,7 +171,7 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
 
 fn close_mini_window(win: &tauri::WebviewWindow) {
     let app = win.app_handle().clone();
-    let _ = app.run_on_main_thread(move || {
+    let _ = app.clone().run_on_main_thread(move || {
         let Some(win) = app.get_webview_window("main") else { return };
         let mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
         if mini && win.url().is_ok_and(|page| matches!(page.scheme(), "http" | "https")
