@@ -237,7 +237,7 @@ def windows_drag(hwnd: int, grip: list[float]):
             time.sleep(0.09)
             after = windows_position(hwnd)
             if abs(after[0] - before[0]) >= 24 and abs(after[1] - before[1]) >= 12:
-                print(f"native drag: {before} → {after}", flush=True)
+                print(f"native drag: {before} -> {after}", flush=True)
                 break
         else:
             raise AssertionError(f"Drag grip did not move the native window from {before}")
@@ -286,7 +286,7 @@ def run(binary: Path, *, legacy: bool):
                         windows_drag(hwnd, result["drag"])
                     else:
                         assert windows_position(hwnd) == initial_position, "Full window position did not restore"
-                print(f"{expected}: {result['width']} × {result['height']}", flush=True)
+                print(f"{expected}: {result['width']} x {result['height']}", flush=True)
                 ack.set()
             assert app.poll() is None, "App exited during the toggle"
         except Exception:
