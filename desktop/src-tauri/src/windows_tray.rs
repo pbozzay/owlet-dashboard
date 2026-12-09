@@ -358,8 +358,16 @@ async fn watch(win: WebviewWindow, page: Url, since_ms: i64, generation: u64) ->
     };
     // Cookies stay in this process. Requests use the same origin; redirects
     // are forbidden, so a different origin never receives the cookie header.
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(6))
-        .redirect(reqwest::redirect::Policy::none()).build().map_err(|_| "background HTTP unavailable")?;
+    log_line("background session ready; creating HTTP client");
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none());
+    // Local collector traffic must never block in Windows proxy discovery or
+    // be sent to a configured proxy. Keep normal proxy behavior for remotes.
+    if matches!(page.host_str(), Some("127.0.0.1" | "[::1]" | "::1" | "localhost")) {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|_| "background HTTP unavailable")?;
+    log_line("background HTTP client ready");
     let load = |url: Url| {
         let mut request = client.get(url);
         if !cookie.is_empty() {
@@ -378,6 +386,7 @@ async fn watch(win: WebviewWindow, page: Url, since_ms: i64, generation: u64) ->
         return Ok(());
     }
     let metadata = load(accounts.clone()).await?;
+    log_line("background account request completed");
     let available = metadata["accounts"].as_array().ok_or("background account list missing")?;
     let mut ids = available.iter().filter(|a| a["status"] != "disconnected")
         .filter_map(|a| a["id"].as_u64());
