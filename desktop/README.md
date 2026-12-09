@@ -53,3 +53,38 @@ the window; it reuses an already-running server on port 8877 if one exists).
   target-triple name Tauri requires.
 - `src-tauri/src/main.rs` — spawns the sidecar, waits for the port, opens the window,
   kills the sidecar on window close.
+
+## Mini Mode (Windows and macOS)
+
+Click **Mini Mode** in the dashboard header or choose **View → Toggle Mini Mode**.
+The same window shrinks and stays on top. It shows the selected sock's oxygen,
+heart rate, and battery, how recently the sock reported, and the latest recent
+dashboard notification. **Full dashboard** returns to the previous dashboard view
+and restores the larger window. Regular browsing and collection are unchanged.
+For a connected viewer, both the desktop app and server need this feature; the
+window talks to the same server with the same signed-in session.
+
+Missing, stale, or historical readings are not shown as current vitals. The
+notification strip is supplementary and does not add a new alarm, sound, or
+delivery path. Keep using the Owlet app and base station.
+
+## Build on macOS
+
+On an Apple Silicon Mac with the Xcode command-line tools, Rust, Python 3.12,
+and Node installed, run from the repository root:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install . pyinstaller
+bash desktop/build-sidecar-macos.sh
+cd desktop/src-tauri
+npx --yes @tauri-apps/cli@^2 icon ../../app/static/icon-512.png
+npx --yes @tauri-apps/cli@^2 build --bundles app
+```
+
+This is a local build recipe, not a signed public download. The sidecar keeps data
+under `~/Library/Application Support/Owlet Dashboard`. Connect to the existing
+server to use it as a viewer; don't run another collector for the same Owlet login.
+The Mac build does not use the Windows update feed. Sign and notarize a public
+Mac release separately.

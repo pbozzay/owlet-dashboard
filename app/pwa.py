@@ -90,6 +90,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/api/')) return;
   if (url.pathname.startsWith('/share/')) return;
+  if (url.pathname === '/desktop/mini') return; // same-session view, never an offline copy
 
   // Navigations are network-first: always serve the freshest shell when
   // online (so a new release shows up immediately, not one reload later),

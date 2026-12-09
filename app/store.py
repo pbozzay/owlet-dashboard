@@ -986,6 +986,44 @@ class ReadingStore:
             row = await cursor.fetchone()
             return row[0] if row else None
 
+    async def mini_snapshot(
+        self, account_id: int, device_serial: str | None
+    ) -> tuple[OwletReading | None, dict[str, Any] | None]:
+        """Fetch one live sample and one existing notification, not a history rollup."""
+        await self.init()
+        device_filter = " AND device_serial = ?" if device_serial else ""
+        params = (account_id, device_serial) if device_serial else (account_id,)
+        # Never scan a large historical-only database looking for live vitals.
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                f"""
+                SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                       movement, sleep_state, skin_temperature, raw_json,
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                FROM readings
+                WHERE account_id = ?{device_filter} AND recorded_at >= ?
+                  AND json_extract(raw_json, '$.source') IS NOT ?
+                ORDER BY recorded_at DESC LIMIT 1
+                """,
+                (*params, cutoff, HISTORY_SOURCE),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None, None
+            cursor = await db.execute(
+                """
+                SELECT recorded_at, severity, title
+                FROM notifications WHERE account_id = ? AND device_serial = ?
+                ORDER BY recorded_at DESC, id DESC LIMIT 1
+                """,
+                (account_id, row[0]),
+            )
+            notice = await cursor.fetchone()
+        return self._row_to_reading(row), (
+            {"recorded_at": notice[0], "severity": notice[1], "title": notice[2]} if notice else None
+        )
+
     async def get_readings(
         self,
         hours: int | None = 24,

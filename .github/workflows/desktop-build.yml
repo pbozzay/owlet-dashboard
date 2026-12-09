@@ -1,0 +1,78 @@
+name: Desktop build check
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "app/**"
+      - "pyproject.toml"
+      - ".github/workflows/desktop-build.yml"
+  push:
+    branches:
+      - feature/desktop-mini-mode
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - if: runner.os == 'Windows'
+        name: Bundle the Windows sidecar
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install . pyinstaller
+          .\desktop\build-sidecar.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - if: runner.os == 'macOS'
+        name: Bundle the macOS sidecar
+        run: |
+          python -m pip install . pyinstaller
+          bash desktop/build-sidecar-macos.sh
+      - name: Generate app icons
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@^2 icon ../../app/static/icon-512.png
+      - if: runner.os == 'Windows'
+        name: Compile Windows desktop shell
+        working-directory: desktop/src-tauri
+        # Branch checks do not publish updates or require production signing keys.
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+      - if: runner.os == 'macOS'
+        name: Build macOS test app
+        working-directory: desktop/src-tauri
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          npx --yes @tauri-apps/cli@^2 build --bundles app
+          ditto -c -k --keepParent "target/release/bundle/macos/Owlet Dashboard.app" "${RUNNER_TEMP}/owlet-dashboard-macos.zip"
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop-test-app
+          path: ${{ runner.temp }}/owlet-dashboard-macos.zip
+          if-no-files-found: error

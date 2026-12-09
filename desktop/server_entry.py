@@ -1,7 +1,7 @@
 """Entry point for the frozen desktop sidecar (owlet-server.exe).
 
 Runs the same FastAPI app as the hosted version, but preconfigured for a
-single-user desktop install: local-only bind, data in %LOCALAPPDATA%, and the
+single-user desktop install: local-only bind, platform app data, and the
 admin/password convenience login enabled.
 """
 from __future__ import annotations
@@ -51,7 +51,10 @@ def _opt_out_of_power_throttling() -> None:
 
 def main() -> None:
     _opt_out_of_power_throttling()
-    data_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "owlet-dashboard"
+    if sys.platform == "darwin":
+        data_dir = Path.home() / "Library" / "Application Support" / "Owlet Dashboard"
+    else:
+        data_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "owlet-dashboard"
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("DATABASE_PATH", str(data_dir / "owlet.sqlite3"))
     os.environ.setdefault("HOST", "127.0.0.1")

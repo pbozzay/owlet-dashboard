@@ -1311,6 +1311,24 @@ SHELL_JS = """<script>
   setInterval(pollFreshness, 10000);
   setInterval(paintDot, 1000);
 
+  // The native shell changes this same window's geometry when /desktop/mini
+  // loads. No native commands are granted to the connected server.
+  var miniButton = byId('miniModeButton');
+  if (miniButton && window.__OWLET_MINI_MODE__) {
+    miniButton.hidden = false;
+    window.owletOpenMiniMode = async function () {
+      await accountReady;
+      var url = new URL('/desktop/mini', window.location.origin);
+      var query = new URLSearchParams(window.location.search);
+      var device = byId('deviceSelect')?.value || query.get('device');
+      if (viewAccountId) url.searchParams.set('account', viewAccountId);
+      if (device) url.searchParams.set('device', device);
+      url.searchParams.set('return_to', window.location.pathname + window.location.search);
+      window.location.assign(url);
+    };
+    miniButton.addEventListener('click', window.owletOpenMiniMode);
+  }
+
   // ---- desktop-mode notice: collection stops when this PC sleeps ----------
   var desktopMode = false;
   fetch('/api/health').then(function (r) { return r.json(); }).then(function (health) {
@@ -1426,6 +1444,7 @@ def render_shell(
       role="button" tabindex="0" aria-label="Data freshness — click to refresh"></span></a>
     <nav class="shell-tabs" aria-label="Views">{tabs_top}</nav>
     <span class="shell-side" id="profileMenuWrap">
+      <button id="miniModeButton" class="pp-link-btn" type="button" hidden title="Show the compact, always-on-top view">Mini Mode</button>
       <span class="bell-wrap">
         <button id="shellBell" class="shell-bell" type="button" aria-haspopup="true"
           aria-expanded="false" title="Notifications" aria-label="Notifications">

@@ -17,12 +17,66 @@ const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 
 struct ServerProcess(Mutex<Option<CommandChild>>);
 
+struct FullWindow {
+    size: tauri::PhysicalSize<u32>,
+    position: tauri::PhysicalPosition<i32>,
+    maximized: bool,
+}
+
+#[derive(Default)]
+struct ViewMode(Mutex<Option<FullWindow>>);
+
+/// The WebView keeps its origin and session. Only native code can resize/pin
+/// the window, so a remote dashboard never needs extra IPC permissions.
+fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
+    let mode = win.state::<ViewMode>();
+    if mini {
+        {
+            let mut previous = mode.0.lock().unwrap();
+            if previous.is_some() {
+                return;
+            }
+            let (Ok(size), Ok(position)) = (win.inner_size(), win.outer_position()) else {
+                return;
+            };
+            *previous = Some(FullWindow {
+                size,
+                position,
+                maximized: win.is_maximized().unwrap_or(false),
+            });
+        }
+        let _ = win.unmaximize();
+        let _ = win.set_size(tauri::LogicalSize::new(392.0, 244.0));
+        if let Err(err) = win.set_always_on_top(true) {
+            log_line(&format!("could not pin Mini Mode: {err}"));
+        }
+    } else {
+        let previous = mode.0.lock().unwrap().take();
+        if let Some(previous) = previous {
+            let _ = win.set_always_on_top(false);
+            if previous.maximized {
+                let _ = win.maximize();
+            } else {
+                let _ = win.set_size(previous.size);
+                let _ = win.set_position(previous.position);
+            }
+        }
+    }
+}
+
+
 /// Breadcrumbs for "it ran but nothing appeared" reports — a windowed-subsystem
 /// exe has no console, so failures are invisible without this.
 fn log_line(msg: &str) {
-    let dir = std::env::var("LOCALAPPDATA")
+    #[cfg(target_os = "macos")]
+    let dir = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Library/Application Support/Owlet Dashboard");
+    #[cfg(not(target_os = "macos"))]
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
         .join("owlet-dashboard");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(dir.join("desktop.log")) {
@@ -160,6 +214,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![show_native_toast])
         .manage(ServerProcess(Mutex::new(None)))
+        .manage(ViewMode::default())
         .menu(|handle| {
             use tauri::menu::{MenuBuilder, SubmenuBuilder};
             // The escape hatch from a remote instance: the remote page is
@@ -167,11 +222,14 @@ fn main() {
             // menu that can always navigate the window home to the launcher.
             let instance = SubmenuBuilder::new(handle, "Instance")
                 .text("switch", "Switch server\u{2026}")
-                .text("reload", "Reload")
-                .separator()
-                .text("check-updates", "Check for updates\u{2026}")
+                .text("reload", "Reload");
+            #[cfg(windows)]
+            let instance = instance.separator().text("check-updates", "Check for updates\u{2026}");
+            let instance = instance.build()?;
+            let view = SubmenuBuilder::new(handle, "View")
+                .text("mini-mode", "Toggle Mini Mode")
                 .build()?;
-            MenuBuilder::new(handle).item(&instance).build()
+            MenuBuilder::new(handle).item(&instance).item(&view).build()
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
@@ -185,6 +243,19 @@ fn main() {
                     if let Ok(url) = launcher_url().parse::<tauri::Url>() {
                         let _ = win.navigate(url);
                     }
+                } else if id == "mini-mode" {
+                    // Script only on the current page: no native capability is
+                    // added to a connected server. Old servers safely stay full-size.
+                    let _ = win.eval(r#"
+                        if (location.pathname === '/desktop/mini') {
+                            const expand = document.getElementById('miniExpand');
+                            if (expand) expand.click(); else location.assign('/');
+                        } else if (typeof window.owletOpenMiniMode === 'function') {
+                            window.owletOpenMiniMode();
+                        } else {
+                            alert('Mini Mode is available on the dashboard after your server is updated.');
+                        }
+                    "#);
                 } else if id == "reload" {
                     let _ = win.eval("location.reload()");
                 }
@@ -217,7 +288,7 @@ fn main() {
             // one that proves an update actually landed. Runs before page scripts.
             let version = app.package_info().version.to_string();
             let inject = format!(
-                "window.__OWLET_APP_VERSION__ = {};",
+                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;",
                 serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into())
             );
             let window = tauri::WebviewWindowBuilder::new(
@@ -230,6 +301,12 @@ fn main() {
             .center()
             .focused(true)
             .initialization_script(&inject)
+            .on_page_load(|win, payload| {
+                use tauri::webview::PageLoadEvent;
+                if payload.event() == PageLoadEvent::Finished {
+                    sync_view_mode(&win, payload.url().path() == "/desktop/mini");
+                }
+            })
             .build();
             match window {
                 Ok(win) => {
@@ -238,6 +315,7 @@ fn main() {
                     // Quiet self-update: check shortly after launch so a new
                     // release installs without the user hunting for it. Silent —
                     // no news is no interruption; failures just log.
+                    #[cfg(windows)]
                     tauri::async_runtime::spawn(run_update(app.handle().clone(), true));
                     Ok(())
                 }
@@ -245,16 +323,15 @@ fn main() {
                     // The dashboard still works without our window — hand the
                     // user their browser rather than vanishing silently.
                     log_line(&format!("window creation FAILED: {err}"));
+                    #[cfg(windows)]
                     let _ = std::process::Command::new("cmd")
                         .args(["/C", "start", "", &url])
                         .spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(&url).spawn();
+                    kill_sidecar(app.handle());
                     Err(err.into())
                 }
-            }
-        })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                kill_sidecar(window.app_handle());
             }
         })
         .build(tauri::generate_context!());

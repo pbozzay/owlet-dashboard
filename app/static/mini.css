@@ -1,0 +1,13 @@
+body { margin: 0; padding: 12px; min-height: 100vh; }
+.mini-card { max-width: 540px; margin: auto; }
+.mini-card header { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; }
+.mini-card header a { color: inherit; font-size: .82rem; }
+#miniStatus { margin: .45rem 0; font-size: .8rem; opacity: .82; }
+.mini-vitals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.mini-vitals div { padding: 6px 8px; border-radius: 8px; border: 1px solid currentColor; }
+.mini-vitals span { display: block; font-size: .68rem; opacity: .8; }
+.mini-vitals strong { display: block; margin-top: 2px; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+#miniAlert { margin-top: 7px; padding: 5px 8px; border-radius: 6px; font-size: .77rem; overflow-wrap: anywhere; }
+#miniAlert[data-severity="critical"] { color: #fff; background: #951f32; }
+#miniAlert[data-severity="warning"] { color: #fff; background: #80510e; }
+.mini-card small { display: block; margin-top: 5px; font-size: .65rem; opacity: .77; }

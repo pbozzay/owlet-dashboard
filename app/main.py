@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Path, Query, Request
@@ -27,6 +28,7 @@ from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
 from app.config import Settings
 from app.dashboard import render_dashboard
+from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
 from app.owlet_client import OwletClient
@@ -1064,6 +1066,63 @@ def create_app(
         if not deleted:
             raise HTTPException(status_code=404, detail="Event not found")
         return {"ok": True}
+
+    @app.get("/desktop/mini", response_class=HTMLResponse)
+    async def desktop_mini(request: Request, return_to: str = Query(default="/", max_length=2048)):
+        if await current_user(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        # Only navigate back to a dashboard path on this same instance.
+        try:
+            target = urlsplit(return_to)
+            valid = not target.scheme and not target.netloc and target.path in {"/", "/night", "/rhythms", "/data"}
+            valid = valid and return_to.startswith("/") and not return_to.startswith("//")
+        except ValueError:
+            valid = False
+        return HTMLResponse(mini_page(return_to if valid else "/"), headers={"Cache-Control": "no-store"})
+
+    @app.get("/mini.css", include_in_schema=False)
+    async def mini_css():
+        return FileResponse(STATIC_DIR / "mini.css", media_type="text/css")
+
+    @app.get("/mini.js", include_in_schema=False)
+    async def mini_js():
+        return FileResponse(STATIC_DIR / "mini.js", media_type="application/javascript")
+
+    @app.get("/api/mini")
+    async def mini_data(
+        response: Response,
+        account: int | None = Query(default=None, ge=1),
+        device: str | None = Query(default=None, max_length=128),
+        user: dict = Depends(require_user),
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        if account is None:
+            accounts = await store.list_accounts(user_id=user["id"])
+            if len(accounts) > 1:
+                raise HTTPException(status_code=409, detail="Select an Owlet account first")
+            chosen = accounts[0] if accounts else None
+        else:
+            try:
+                chosen = await store.get_account(account, user_id=user["id"])
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="Account not found") from exc
+        if chosen is None or chosen.get("status") == "disconnected":
+            return {"reading": None, "latest_notification": None, "poll_interval_seconds": 5}
+        reading, notice = await store.mini_snapshot(int(chosen["id"]), device)
+        return {
+            "reading": {
+                "device": reading.device_serial,
+                "recorded_at": reading.recorded_at.isoformat(),
+                "oxygen": reading.oxygen_saturation,
+                "heart_rate": reading.heart_rate,
+                "battery": reading.battery,
+                "reporting": not is_offline_reading(reading) and (
+                    reading.oxygen_saturation is not None or reading.heart_rate is not None
+                ),
+            } if reading else None,
+            "latest_notification": notice,
+            "poll_interval_seconds": int(chosen.get("poll_interval_seconds") or settings.poll_interval_seconds),
+        }
 
     @app.get("/api/widget")
     async def widget(
