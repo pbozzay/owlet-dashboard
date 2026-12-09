@@ -14,7 +14,8 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
-const MINI_PATH: &str = "/desktop/mini";
+const MINI_PATH: &str = "/desktop/mini/player";
+const MINI_LEGACY_PATH: &str = "/desktop/mini";
 const MINI_DRAG_SIGNAL: &str = "owlet:desktop:mini-drag";
 
 struct ServerProcess(Mutex<Option<CommandChild>>);
@@ -29,7 +30,27 @@ struct FullWindow {
 }
 
 #[derive(Default)]
-struct ViewMode(Mutex<Option<FullWindow>>);
+struct ViewMode(Mutex<Option<FullWindow>>, Mutex<Option<tauri::LogicalSize<f64>>>);
+
+/// On Windows, let WebView2 handle real non-client dragging natively. Only
+/// enable CSS app-region handling while the main window is in Mini Mode.
+#[cfg(windows)]
+fn set_windows_drag_regions(win: &tauri::WebviewWindow, enabled: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
+    use windows::core::Interface;
+    if let Err(err) = win.with_webview(move |view| {
+        let update = || -> windows::core::Result<()> {
+            let settings = unsafe { view.controller().CoreWebView2()?.Settings()? };
+            let settings = settings.cast::<ICoreWebView2Settings9>()?;
+            unsafe { settings.SetIsNonClientRegionSupportEnabled(enabled) }
+        };
+        if let Err(err) = update() {
+            log_line(&format!("WebView2 Mini Mode drag regions unavailable: {err}"));
+        }
+    }) {
+        log_line(&format!("could not configure Mini Mode drag regions: {err}"));
+    }
+}
 
 /// The WebView keeps its origin and session. Only native code can resize/pin
 /// the window, so a remote dashboard never needs extra IPC permissions.
@@ -55,18 +76,34 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         }
         let _ = win.unmaximize();
         #[cfg(windows)]
-        let _ = win.hide_menu();
+        {
+            let _ = win.hide_menu();
+            set_windows_drag_regions(win, true);
+        }
         if let Err(err) = win.set_decorations(false) {
             log_line(&format!("could not hide Mini Mode decorations: {err}"));
         }
-        let _ = win.set_size(tauri::LogicalSize::new(370.0, 220.0));
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(270.0, 155.0)));
+        let _ = win.set_max_size(Some(tauri::LogicalSize::new(720.0, 480.0)));
+        let initial_size = mode.1.lock().unwrap().unwrap_or(tauri::LogicalSize::new(350.0, 184.0));
+        let _ = win.set_size(initial_size);
         if let Err(err) = win.set_always_on_top(true) {
             log_line(&format!("could not pin Mini Mode: {err}"));
         }
     } else {
         let previous = mode.0.lock().unwrap().take();
         if let Some(previous) = previous {
+            if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
+                let logical = size.to_logical::<f64>(scale);
+                *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
+                    logical.width.clamp(270.0, 720.0), logical.height.clamp(155.0, 480.0),
+                ));
+            }
+            let _ = win.set_min_size(None::<tauri::Size>);
+            let _ = win.set_max_size(None::<tauri::Size>);
             let _ = win.set_always_on_top(false);
+            #[cfg(windows)]
+            set_windows_drag_regions(win, false);
             let _ = win.set_decorations(previous.decorated);
             #[cfg(windows)]
             if previous.menu_visible {
@@ -296,12 +333,13 @@ fn main() {
             // one that proves an update actually landed. Runs before page scripts.
             let version = app.package_info().version.to_string();
             let inject = format!(
-                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;\n{}\ninstallOwletMiniEntry({}, function () {{ {} }});",
+                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;\n{}\ninstallOwletMiniEntry({}, function () {{ {} }}, {});",
                 serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into()),
-                include_str!("mini-entry.js"),
+                concat!(include_str!("mini-controls.js"), "\n", include_str!("mini-entry.js")),
                 serde_json::to_string(include_str!("../../../app/static/mini.css"))
                     .unwrap_or_else(|_| "\"\"".into()),
-                include_str!("../../../app/static/mini.js")
+                include_str!("../../../app/static/mini.js"),
+                cfg!(windows)
             );
             let window = tauri::WebviewWindowBuilder::new(
                 app,
@@ -323,7 +361,7 @@ fn main() {
                 let _ = app.run_on_main_thread(move || {
                     let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
                     if is_mini && win.url().is_ok_and(|page| {
-                        page.path() == MINI_PATH && matches!(page.scheme(), "http" | "https")
+                        matches!(page.path(), MINI_PATH | MINI_LEGACY_PATH) && matches!(page.scheme(), "http" | "https")
                     }) {
                         if let Err(err) = win.start_dragging() {
                             log_line(&format!("could not drag Mini Mode: {err}"));
@@ -334,7 +372,7 @@ fn main() {
             .on_page_load(|win, payload| {
                 use tauri::webview::PageLoadEvent;
                 if payload.event() == PageLoadEvent::Finished {
-                    sync_view_mode(&win, payload.url().path() == MINI_PATH);
+                    sync_view_mode(&win, matches!(payload.url().path(), MINI_PATH | MINI_LEGACY_PATH));
                 }
             })
             .build();

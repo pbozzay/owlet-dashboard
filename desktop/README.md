@@ -58,8 +58,13 @@ the window; it reuses an already-running server on port 8877 if one exists).
 
 Click **Mini** in the upper-right dashboard toolbar or choose **View → Toggle
 Mini Mode**. The same window becomes a borderless card that stays on top. Drag
-its top edge or grip to move it. **Expand** or **Esc** restores the full window
-and previous dashboard view.
+the header to move it or the lower-right corner to resize it. **Expand** or
+**Esc** restores the full window and previous dashboard view.
+
+Click a measurement to graph fresh readings from this visit. In **Settings**,
+pick visible measurements and optionally set local visual thresholds; they
+don't change the Owlet alarms. On Windows the pin button tells you how to use
+Task View's **Show this window on all desktops** setting.
 
 The card shows the selected sock's oxygen, heart rate, battery, reading age and
 latest recent dashboard notification. It also works with older connected

@@ -47,7 +47,8 @@
   if (account) scope.set("account", account);
   if (device) scope.set("device", device);
 
-  var legacy = Boolean(document.querySelector("[data-legacy-mini]"));
+  var bundled = Boolean(document.querySelector("[data-bundled-mini]"));
+  var legacy = false;
   var legacyDevice = null;
   var legacyInterval = 5;
   async function legacyJson(path, params, signal) {
@@ -124,6 +125,9 @@
       ? alert.title + " · " + Math.floor(age / 60000) + "m ago"
       : "No recent notifications";
     if (box.textContent !== message) box.textContent = message;
+    if (bundled) {
+      document.dispatchEvent(new CustomEvent("owlet-mini-sample", {detail: {live: live, reading: sample}}));
+    }
   }
 
   async function refresh() {
@@ -137,12 +141,16 @@
         payload = await fetchLegacy(controller.signal);
       } else {
         var response = await fetch("/api/mini?" + scope, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) {
+        if (bundled && response.status === 404) {
+          legacy = true;
+          payload = await fetchLegacy(controller.signal);
+        } else if (!response.ok) {
           throw new Error(response.status === 401 ? "Sign in again in the full dashboard" :
             response.status === 409 ? "Choose an account in the full dashboard" :
               response.status === 404 ? "Account or server version unavailable" : "Dashboard unavailable");
+        } else {
+          payload = await response.json();
         }
-        payload = await response.json();
       }
       sample = payload.reading;
       // With no explicit device, pin the first sample's sock for this visit.

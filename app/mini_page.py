@@ -26,7 +26,6 @@ def mini_page(return_to: str) -> str:
       <div><span>Battery</span><strong id="miniBattery">—</strong></div>
     </div>
     <div id="miniAlert" data-severity="none" aria-live="polite">No recent notifications</div>
-    <small>Supplemental display only. Keep the Owlet base station on.</small>
   </main>
 </body>
 </html>"""

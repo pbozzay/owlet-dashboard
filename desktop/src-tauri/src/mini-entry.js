@@ -1,14 +1,16 @@
 // Runs inside the desktop WebView only. No native commands or capabilities
 // are exposed to the server. Navigation still drives the native window size.
-function installOwletMiniEntry(miniCss, startLegacyMini) {
+function installOwletMiniEntry(miniCss, startMiniData, windows) {
   const dashboardPaths = ["/", "/night", "/rhythms", "/data"];
   const at = new URL(location.href);
+  const playerPath = "/desktop/mini/player";
+  const mini = at.pathname === playerPath || at.pathname === "/desktop/mini";
   const byId = id => document.getElementById(id);
   const miniLink = id => {
     const control = byId(id);
     if (control) control.click();
   };
-  window.owletDesktopToggleMini = () => miniLink(at.pathname === "/desktop/mini"
+  window.owletDesktopToggleMini = () => miniLink(mini
     ? "miniExpand" : "desktopMiniEntry");
 
   function miniChrome(expand) {
@@ -17,13 +19,12 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
     style.textContent = miniCss;
     document.head.append(style);
     const header = expand.closest("header") || expand.parentElement;
-    const grip = document.createElement("span");
-    grip.className = "mini-drag-grip";
-    grip.title = "Drag to move Mini Mode";
-    grip.setAttribute("aria-hidden", "true");
-    grip.textContent = "⋮⋮";
-    header.prepend(grip);
+    header.title = "Drag this header to move Mini Mode";
     header.dataset.miniDrag = "true";
+    if (windows) {
+      header.style.setProperty("app-region", "drag");
+      header.style.setProperty("-webkit-app-region", "drag");
+    }
     expand.setAttribute("aria-label", "Full dashboard");
     expand.title = "Restore full dashboard (Esc)";
     expand.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" ' +
@@ -41,13 +42,13 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
     document.addEventListener("keydown", event => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
-        expand.click();
+        if (!window.owletMiniBack?.()) expand.click();
       }
     });
   }
 
   function mount() {
-    if (at.pathname === "/desktop/mini") {
+    if (mini) {
       // Updated servers render their own view. On an older dashboard, render
       // the bundled view in the same origin, retaining its existing session.
       if (byId("miniExpand")) {
@@ -60,14 +61,19 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
       document.head.append(style);
       const view = document.createElement("main");
       view.className = "mini-card";
-      view.dataset.legacyMini = "true";
-      view.innerHTML = '<header><b>Mini Mode</b><a id="miniExpand">Full dashboard ↗</a></header>' +
-        '<p id="miniStatus" role="status">Waiting for a reading…</p><div class="mini-vitals">' +
-        '<div><span>Oxygen</span><strong id="miniOxygen">—</strong></div>' +
-        '<div><span>Heart rate</span><strong id="miniHeart">—</strong></div>' +
-        '<div><span>Battery</span><strong id="miniBattery">—</strong></div></div>' +
-        '<div id="miniAlert" data-severity="none" aria-live="polite">No recent notifications</div>' +
-        '<small>Supplemental display only. Keep the Owlet base station on.</small>';
+      view.dataset.bundledMini = "true";
+      view.innerHTML = '<header><b>Mini Mode</b><span class="mini-tools">' +
+        '<button type="button" class="mini-icon" id="miniPin" title="Pin across Windows desktops" aria-label="Pin across Windows desktops">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5-3 1-3 5 1 3-2 2-4-4-4 4-1-1 4-4-4-4 2-2 3 1 5-3z"/></svg></button>' +
+        '<button type="button" class="mini-icon" id="miniSettings" title="Mini Mode settings" aria-label="Mini Mode settings">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.3a7 7 0 0 0-1.7 1l-2.2-.7-2 3.5L5 10.7a8 8 0 0 0 0 2.6l-1.5 1.6 2 3.5 2.2-.7a7 7 0 0 0 1.7 1L10 21h4l.6-2.3a7 7 0 0 0 1.7-1l2.2.7 2-3.5-1.5-1.6a8 8 0 0 0 0-2.6l1.5-1.6-2-3.5-2.2.7a7 7 0 0 0-1.7-1L14 3z"/><circle cx="12" cy="12" r="3"/></svg></button>' +
+        '<a id="miniExpand">Full dashboard ↗</a></span></header>' +
+        '<div id="miniOverview"><p id="miniStatus" role="status">Waiting for a reading…</p><div id="miniTiles" class="mini-vitals">' +
+        [["oxygen", "Oxygen", "miniOxygen"], ["heart_rate", "Heart rate", "miniHeart"], ["battery", "Battery", "miniBattery"]]
+          .map(([key, label, id]) => '<button type="button" data-metric="' + key + '" title="Show live ' + label.toLowerCase() +
+            ' graph"><span>' + label + '</span><strong id="' + id + '">—</strong></button>').join("") +
+        '</div><div id="miniAlert" data-severity="none" aria-live="polite">No recent notifications</div>' +
+        '<div id="miniRule" aria-live="polite" hidden></div></div><section id="miniPanel" hidden></section>';
       document.body.replaceChildren(view);
       // Only known dashboard paths on this origin are valid return targets.
       const target = at.searchParams.get("return_to") || "/";
@@ -82,7 +88,8 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
       }
       byId("miniExpand").href = safeReturn;
       miniChrome(byId("miniExpand"));
-      startLegacyMini();
+      installOwletMiniControls(windows);
+      startMiniData();
       return;
     }
 
@@ -101,7 +108,7 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
       'stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/>' +
       '<rect x="12" y="11" width="6" height="5" rx="1"/></svg><span>Mini</span>';
     button.addEventListener("click", () => {
-      const destination = new URL("/desktop/mini", at.origin);
+      const destination = new URL(playerPath, at.origin);
       const scope = new URLSearchParams(location.search);
       const account = scope.get("account") || sessionStorage.getItem("owletViewAccount");
       const device = byId("deviceSelect")?.value || scope.get("device");

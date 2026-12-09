@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 PAGES = {
     "/": "full",
-    "/desktop/mini": "mini",
+    "/desktop/mini/player": "mini",
 }
 
 # Report view size only after the native resize has settled. The harness then
@@ -43,10 +43,10 @@ async function go() {{
       stage === 'mini' ? innerWidth <= 500 && innerWidth < baseline :
         Math.abs(innerWidth - baseline) <= 20;
     const control = document.querySelector(stage === 'mini' ? '#miniExpand' : '#desktopMiniEntry');
-    const dataOk = !legacy || stage !== 'mini' ||
+    const dataOk = stage !== 'mini' ||
       (document.querySelector('#miniOxygen')?.textContent === '97%' &&
        document.querySelector('#miniAlert')?.textContent.includes('Fixture alert'));
-    const grip = document.querySelector('.mini-drag-grip')?.getBoundingClientRect();
+    const grip = document.querySelector('[data-mini-drag] > b')?.getBoundingClientRect();
     const drag = grip ? [grip.x + grip.width / 2, grip.y + grip.height / 2] : null;
     if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
       if (stage === 'full') sessionStorage.setItem('baseline', innerWidth);
@@ -83,6 +83,14 @@ class Handler(BaseHTTPRequestHandler):
             "/api/notifications": {"items": [{"device_serial": "fixture-sock", "recorded_at": now,
                                             "severity": "warning", "title": "Fixture alert"}]},
         }
+        if path == "/api/mini" and not legacy:
+            self.respond(200, "application/json", json.dumps({
+                "reading": {"device": "fixture-sock", "recorded_at": now, "oxygen": 97,
+                            "heart_rate": 118, "battery": 52, "reporting": True},
+                "latest_notification": {"recorded_at": now, "severity": "warning", "title": "Fixture alert"},
+                "poll_interval_seconds": 5,
+            }).encode())
+            return
         if legacy and path in api:
             if path != "/api/accounts" and query.get("account") != ["42"]:
                 self.send_error(400, "Account scope was lost")
@@ -104,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         elif legacy:
             markup = '<p>Not found</p>'
         else:
-            markup = '<main class="mini-card"><header><b>Mini Mode</b><a id="miniExpand" href="/">Full dashboard</a></header></main>'
+            markup = ""
         data = PAGE.format(stage=json.dumps(stage), legacy=json.dumps(legacy), markup=markup).encode()
         self.respond(404 if legacy and stage == "mini" else 200, "text/html; charset=utf-8", data)
 

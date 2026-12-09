@@ -1080,6 +1080,16 @@ def create_app(
             valid = False
         return HTMLResponse(mini_page(return_to if valid else "/"), headers={"Cache-Control": "no-store"})
 
+    @app.get("/desktop/mini/player", response_class=HTMLResponse, include_in_schema=False)
+    async def desktop_mini_player(request: Request):
+        if await current_user(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        # The desktop shell renders the player and uses the same signed-in origin.
+        return HTMLResponse(
+            '<!doctype html><meta charset="utf-8"><title>Owlet Dashboard</title><body></body>',
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/mini.css", include_in_schema=False)
     async def mini_css():
         return FileResponse(STATIC_DIR / "mini.css", media_type="text/css")
