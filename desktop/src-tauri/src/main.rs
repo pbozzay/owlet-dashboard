@@ -444,6 +444,8 @@ fn main() {
                 use tauri::webview::PageLoadEvent;
                 if payload.event() == PageLoadEvent::Finished {
                     sync_view_mode(&win, matches!(payload.url().path(), MINI_PATH | MINI_LEGACY_PATH));
+                    #[cfg(windows)]
+                    windows_tray::page_loaded(&win, payload.url());
                 }
             })
             .build();

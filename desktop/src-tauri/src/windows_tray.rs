@@ -62,6 +62,13 @@ fn write_preferences(p: Preferences) -> std::io::Result<()> {
 }
 
 #[derive(Default)]
+struct Session {
+    page: Option<Url>,
+    cookie_header: Option<String>,
+    revision: u64,
+}
+
+#[derive(Default)]
 pub struct TrayState {
     settings: Mutex<Preferences>,
     check: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -69,6 +76,7 @@ pub struct TrayState {
     hidden: AtomicBool,
     did_hide_once: AtomicBool,
     generation: AtomicU64,
+    session: Mutex<Session>,
     // The web dashboard already deduplicates by server-origin and notice ID.
     // Merge notices seen natively before showing the old dashboard again.
     watermark: Mutex<Option<(String, u64)>>,
@@ -161,6 +169,72 @@ fn dashboard(page: &Url) -> bool {
         && matches!(page.path(), "/" | "/night" | "/rhythms" | "/data" | "/desktop/mini" | "/desktop/mini/player")
 }
 
+pub fn page_loaded(win: &WebviewWindow, page: &Url) {
+    let app = win.app_handle().clone();
+    let state = app.state::<TrayState>();
+    let (revision, target) = {
+        let mut session = state.session.lock().unwrap();
+        session.revision += 1;
+        session.page = dashboard(page).then(|| page.clone());
+        session.cookie_header = None;
+        (session.revision, session.page.clone())
+    };
+    if let Some(mut target) = target {
+        target.set_path("/api/accounts");
+        target.set_query(None);
+        target.set_fragment(None);
+        capture_cookies(win, target, revision);
+    }
+}
+
+fn capture_cookies(win: &WebviewWindow, target: Url, revision: u64) {
+    use webview2_com::{
+        take_pwstr, GetCookiesCompletedHandler,
+        Microsoft::Web::WebView2::Win32::ICoreWebView2_2,
+    };
+    use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
+    let app = win.app_handle().clone();
+    if let Err(err) = win.with_webview(move |view| {
+        let request = || -> windows::core::Result<()> {
+            let view = unsafe { view.controller().CoreWebView2()? }.cast::<ICoreWebView2_2>()?;
+            let uri = HSTRING::from(target.as_str());
+            let handler = GetCookiesCompletedHandler::create(Box::new(move |result, cookies| {
+                // CookieManager's completion is already asynchronous on the
+                // WebView2 thread. Do not block on a Tauri cookie getter.
+                result?;
+                let mut entries = Vec::new();
+                if let Some(cookies) = cookies {
+                    unsafe {
+                        let mut count = 0;
+                        cookies.Count(&mut count)?;
+                        for n in 0..count {
+                            let cookie = cookies.GetValueAtIndex(n)?;
+                            let mut name = PWSTR::null();
+                            cookie.Name(&mut name)?;
+                            let name = take_pwstr(name);
+                            let mut value = PWSTR::null();
+                            cookie.Value(&mut value)?;
+                            entries.push(format!("{}={}", name, take_pwstr(value)));
+                        }
+                    }
+                }
+                let state = app.state::<TrayState>();
+                let mut session = state.session.lock().unwrap();
+                if session.revision == revision {
+                    session.cookie_header = Some(entries.join("; "));
+                }
+                Ok(())
+            }));
+            unsafe { view.CookieManager()?.GetCookies(PCWSTR::from_raw(uri.as_ptr()), &handler) }
+        };
+        if let Err(err) = request() {
+            log_line(&format!("background session snapshot failed: {err}"));
+        }
+    }) {
+        log_line(&format!("could not request the background session: {err}"));
+    }
+}
+
 pub fn close_to_tray(win: &WebviewWindow) -> bool {
     let app = win.app_handle().clone();
     let state = app.state::<TrayState>();
@@ -170,7 +244,7 @@ pub fn close_to_tray(win: &WebviewWindow) -> bool {
     if state.hidden.swap(true, Ordering::SeqCst) {
         return true;
     }
-    let page = win.url().ok().filter(dashboard);
+    let page = state.session.lock().unwrap().page.clone();
     let since_ms = now_ms();
     if let Err(err) = win.hide() {
         state.hidden.store(false, Ordering::SeqCst);
@@ -244,12 +318,27 @@ async fn watch(win: WebviewWindow, page: Url, since_ms: i64, generation: u64) ->
     accounts.set_query(None);
     accounts.set_fragment(None);
     let scoped = page.query_pairs().find(|(key, _)| key == "account").and_then(|(_, value)| value.parse::<u64>().ok());
-    let cookie_url = accounts.clone();
-    let cookie = tauri::async_runtime::spawn_blocking(move || {
-        win.cookies_for_url(cookie_url).map(|cookies| {
-            cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ")
-        })
-    }).await.map_err(|_| "background cookies unavailable")?.map_err(|_| "background cookies unavailable")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let cookie = loop {
+        if !own_generation(&app, generation) {
+            return Ok(());
+        }
+        let entry = {
+            let state = app.state::<TrayState>();
+            let session = state.session.lock().unwrap();
+            (session.page.clone(), session.cookie_header.clone())
+        };
+        if entry.0.as_ref() != Some(&page) {
+            return Err("background dashboard page changed");
+        }
+        if let Some(cookie) = entry.1 {
+            break cookie;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("background session snapshot unavailable");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     // Cookies stay in this process. Requests use the same origin; redirects
     // are forbidden, so a different origin never receives the cookie header.
     let client = reqwest::Client::builder().timeout(Duration::from_secs(6))
