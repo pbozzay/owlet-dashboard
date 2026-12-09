@@ -32,17 +32,18 @@ struct FullWindow {
 #[derive(Default)]
 struct ViewMode(Mutex<Option<FullWindow>>, Mutex<Option<tauri::LogicalSize<f64>>>);
 
-/// On Windows, let WebView2 handle real non-client dragging natively. Only
-/// enable CSS app-region handling while the main window is in Mini Mode.
+/// Set WebView2's CSS non-client support before interactive navigation.
+/// Settings9 applies this property only on the *next* navigation. Leave it
+/// enabled; our initialization script only marks the compact page's header.
 #[cfg(windows)]
-fn set_windows_drag_regions(win: &tauri::WebviewWindow, enabled: bool) {
+fn enable_windows_drag_regions(win: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
     use windows::core::Interface;
     if let Err(err) = win.with_webview(move |view| {
         let update = || -> windows::core::Result<()> {
             let settings = unsafe { view.controller().CoreWebView2()?.Settings()? };
             let settings = settings.cast::<ICoreWebView2Settings9>()?;
-            unsafe { settings.SetIsNonClientRegionSupportEnabled(enabled) }
+            unsafe { settings.SetIsNonClientRegionSupportEnabled(true) }
         };
         if let Err(err) = update() {
             log_line(&format!("WebView2 Mini Mode drag regions unavailable: {err}"));
@@ -76,10 +77,7 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         }
         let _ = win.unmaximize();
         #[cfg(windows)]
-        {
-            let _ = win.hide_menu();
-            set_windows_drag_regions(win, true);
-        }
+        let _ = win.hide_menu();
         if let Err(err) = win.set_decorations(false) {
             log_line(&format!("could not hide Mini Mode decorations: {err}"));
         }
@@ -102,8 +100,6 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
             let _ = win.set_min_size(None::<tauri::Size>);
             let _ = win.set_max_size(None::<tauri::Size>);
             let _ = win.set_always_on_top(false);
-            #[cfg(windows)]
-            set_windows_drag_regions(win, false);
             let _ = win.set_decorations(previous.decorated);
             #[cfg(windows)]
             if previous.menu_visible {
@@ -379,6 +375,8 @@ fn main() {
             match window {
                 Ok(win) => {
                     log_line("window created");
+                    #[cfg(windows)]
+                    enable_windows_drag_regions(&win);
                     let _ = win.set_focus();
                     // Quiet self-update: check shortly after launch so a new
                     // release installs without the user hunting for it. Silent —

@@ -37,6 +37,8 @@ const legacy = {legacy};
 async function go() {{
   const baseline = Number(sessionStorage.getItem('baseline') || 0);
   const stage = phase === 'full' && baseline ? 'restored' : phase;
+  const restored = Number(sessionStorage.getItem('restoreCount') || 0);
+  const finalRestore = stage === 'restored' && restored >= 1;
   const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {{
     const ok = stage === 'full' ? innerWidth >= 700 :
@@ -49,12 +51,25 @@ async function go() {{
     const grip = document.querySelector('[data-mini-drag] > b')?.getBoundingClientRect();
     const drag = grip ? [grip.x + grip.width / 2, grip.y + grip.height / 2] : null;
     if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
-      if (stage === 'full') sessionStorage.setItem('baseline', innerWidth);
+      if (stage === 'mini') {{
+        document.querySelector('#miniSettings').click();
+        const panel = document.querySelector('#miniPanel');
+        if (panel.hidden || !panel.querySelector('form')) throw Error('Settings did not open');
+        panel.querySelector('button').click();
+        if (!panel.hidden || document.querySelector('#miniOverview').hidden) throw Error('Back did not restore tiles');
+      }}
+      if (stage === 'full') {{
+        sessionStorage.setItem('baseline', innerWidth);
+        sessionStorage.setItem('restoreCount', '0');
+      }}
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
         body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag}})
       }});
-      if (response.ok && stage !== 'restored') control.click();
+      if (response.ok && !finalRestore) {{
+        if (stage === 'restored') sessionStorage.setItem('restoreCount', String(restored + 1));
+        control.click();
+      }}
       return;
     }}
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -242,9 +257,11 @@ def run(binary: Path, *, legacy: bool):
         hwnd = None
         initial_position = None
         try:
-            for expected in ("full", "mini", "restored"):
+            for expected in ("full", "mini", "restored", "mini", "restored"):
                 try:
-                    result, ack = server.checkpoints.get(timeout=22)
+                    # A clean Windows runner may need longer to launch WebView2
+                    # the first time. Keep the transition timeout strict.
+                    result, ack = server.checkpoints.get(timeout=45 if expected == "full" else 22)
                 except queue.Empty as exc:
                     raise AssertionError(f"No {expected} checkpoint; app exit: {app.poll()}") from exc
                 assert not result.get("error"), result
