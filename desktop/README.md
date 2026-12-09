@@ -56,13 +56,15 @@ the window; it reuses an already-running server on port 8877 if one exists).
 
 ## Mini Mode (Windows and macOS)
 
-Click **Mini Mode** in the dashboard header or choose **View → Toggle Mini Mode**.
-The same window shrinks and stays on top. It shows the selected sock's oxygen,
-heart rate, and battery, how recently the sock reported, and the latest recent
-dashboard notification. **Full dashboard** returns to the previous dashboard view
-and restores the larger window. Regular browsing and collection are unchanged.
-For a connected viewer, both the desktop app and server need this feature; the
-window talks to the same server with the same signed-in session.
+Click **Mini** in the upper-right dashboard toolbar or choose **View → Toggle
+Mini Mode**. The same window becomes a borderless card that stays on top. Drag
+its top edge or grip to move it. **Expand** or **Esc** restores the full window
+and previous dashboard view.
+
+The card shows the selected sock's oxygen, heart rate, battery, reading age and
+latest recent dashboard notification. It also works with older connected
+servers that support the authenticated accounts, devices, readings and
+notifications APIs, using the same signed-in session.
 
 Missing, stale, or historical readings are not shown as current vitals. The
 notification strip is supplementary and does not add a new alarm, sound, or
@@ -111,8 +113,5 @@ python desktop/ci/smoke_mini.py /path/to/desktop-executable
 ```
 
 The harness refuses to start if the desktop port is in use. It does not change
-the deployed server or use Owlet data. Connected Mini Mode needs the same
-feature on the remote dashboard server as well as in the desktop client.
-
-### Mini Mode
-Click **Mini** in the upper-right dashboard toolbar (or **View → Toggle Mini Mode**). **Full dashboard** restores the same window. The desktop app can display Mini Mode on an older dashboard that supports the authenticated accounts, devices, readings, and notifications APIs. It keeps the selected account and sock, and omits older-server samples if freshness, device, or source metadata cannot be verified. No server upgrade is needed with those APIs in place. Mini Mode remains supplemental to Owlet's base station and official notifications.
+the deployed server or use Owlet data. Pass `--legacy` to test the fallback for
+an older connected server.

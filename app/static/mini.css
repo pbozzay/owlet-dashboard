@@ -11,3 +11,53 @@ body { margin: 0; padding: 12px; min-height: 100vh; }
 #miniAlert[data-severity="critical"] { color: #fff; background: #951f32; }
 #miniAlert[data-severity="warning"] { color: #fff; background: #80510e; }
 .mini-card small { display: block; margin-top: 5px; font-size: .65rem; opacity: .77; }
+
+/* The desktop owns the chrome, so connected servers need no update for this skin. */
+body.desktop-mini-player {
+  --mini-bg: #101925;
+  --mini-panel: #1c2a3d;
+  --mini-muted: #b0c0d3;
+  box-sizing: border-box;
+  min-height: 100vh;
+  margin: 0;
+  padding: 11px 12px 9px;
+  background: var(--mini-bg);
+  color: #f5f8ff;
+  font: 13px system-ui, sans-serif;
+}
+.desktop-mini-player .mini-card { width: 100%; }
+.desktop-mini-player [data-mini-drag] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  min-height: 30px;
+  cursor: grab;
+  user-select: none;
+}
+.desktop-mini-player [data-mini-drag]:active { cursor: grabbing; }
+.desktop-mini-player .mini-drag-grip { color: var(--mini-muted); letter-spacing: -2px; padding-inline: 3px 5px; }
+.desktop-mini-player #miniExpand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  border: 1px solid #455972;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-weight: 650;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.desktop-mini-player #miniExpand:hover { background: var(--mini-panel); }
+.desktop-mini-player #miniExpand:focus-visible { outline: 2px solid #89bfff; outline-offset: 2px; }
+.desktop-mini-player #miniStatus { margin: 7px 0; color: var(--mini-muted); opacity: 1; }
+.desktop-mini-player .mini-vitals { gap: 6px; }
+.desktop-mini-player .mini-vitals div { min-width: 0; padding: 7px 8px; border: 0; background: var(--mini-panel); }
+.desktop-mini-player .mini-vitals span { color: var(--mini-muted); opacity: 1; }
+.desktop-mini-player .mini-vitals strong { white-space: nowrap; font-size: 1.03rem; }
+.desktop-mini-player #miniAlert { background: var(--mini-panel); }
+.desktop-mini-player #miniAlert[data-severity="critical"] { background: #951f32; }
+.desktop-mini-player #miniAlert[data-severity="warning"] { background: #80510e; }
+.desktop-mini-player .mini-card small { color: var(--mini-muted); opacity: 1; }

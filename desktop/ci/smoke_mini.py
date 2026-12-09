@@ -46,11 +46,13 @@ async function go() {{
     const dataOk = !legacy || stage !== 'mini' ||
       (document.querySelector('#miniOxygen')?.textContent === '97%' &&
        document.querySelector('#miniAlert')?.textContent.includes('Fixture alert'));
-    if (window.__OWLET_MINI_MODE__ && ok && control && dataOk) {{
+    const grip = document.querySelector('.mini-drag-grip')?.getBoundingClientRect();
+    const drag = grip ? [grip.x + grip.width / 2, grip.y + grip.height / 2] : null;
+    if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
       if (stage === 'full') sessionStorage.setItem('baseline', innerWidth);
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
-        body: JSON.stringify({{stage, width: innerWidth, height: innerHeight}})
+        body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag}})
       }});
       if (response.ok && stage !== 'restored') control.click();
       return;
@@ -102,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
         elif legacy:
             markup = '<p>Not found</p>'
         else:
-            markup = '<a id="miniExpand" href="/">Full dashboard</a>'
+            markup = '<main class="mini-card"><header><b>Mini Mode</b><a id="miniExpand" href="/">Full dashboard</a></header></main>'
         data = PAGE.format(stage=json.dumps(stage), legacy=json.dumps(legacy), markup=markup).encode()
         self.respond(404 if legacy and stage == "mini" else 200, "text/html; charset=utf-8", data)
 
@@ -129,13 +131,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def windows_frame(pid: int) -> tuple[int, bool] | None:
-    """Return the top-level window handle and current topmost style."""
+def windows_frame(pid: int) -> tuple[int, bool, bool, bool] | None:
+    """Return HWND, always-on-top, caption and native menu state."""
     u32 = ctypes.WinDLL("user32", use_last_error=True)
     u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     u32.IsWindowVisible.argtypes = [wintypes.HWND]
     u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     u32.GetWindowLongW.restype = wintypes.LONG
+    u32.GetMenu.argtypes = [wintypes.HWND]
+    u32.GetMenu.restype = wintypes.HMENU
     u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     u32.GetWindowTextW.restype = ctypes.c_int
     found = []
@@ -151,7 +155,12 @@ def windows_frame(pid: int) -> tuple[int, bool] | None:
             # Match the dashboard's caption, then assert the same HWND
             # survives all three states and actually changes topmost style.
             if title.value == "Owlet Dashboard":
-                found.append((hwnd, bool(u32.GetWindowLongW(hwnd, -20) & 0x8)))
+                found.append((
+                    hwnd,
+                    bool(u32.GetWindowLongW(hwnd, -20) & 0x8),  # WS_EX_TOPMOST
+                    (u32.GetWindowLongW(hwnd, -16) & 0x00C00000) == 0x00C00000,  # WS_CAPTION
+                    bool(u32.GetMenu(hwnd)),
+                ))
         return True
 
     u32.EnumWindows.argtypes = [type(visit), wintypes.LPARAM]
@@ -159,6 +168,44 @@ def windows_frame(pid: int) -> tuple[int, bool] | None:
     if len(found) > 1:
         raise AssertionError(f"Expected one visible Owlet Dashboard window, got {len(found)}")
     return found[0] if found else None
+
+
+def windows_position(hwnd: int) -> tuple[int, int]:
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    rect = wintypes.RECT()
+    assert u32.GetWindowRect(hwnd, ctypes.byref(rect)), "Could not read the native frame"
+    return rect.left, rect.top
+
+
+def windows_drag(hwnd: int, grip: list[float]):
+    """Use real pointer events on the WebView, not a synthetic JS gesture."""
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    u32.GetDpiForWindow.restype = wintypes.UINT
+    u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u32.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
+    scale = (u32.GetDpiForWindow(hwnd) or 96) / 96
+    point = wintypes.POINT(*(round(value * scale) for value in grip))
+    assert u32.ClientToScreen(hwnd, ctypes.byref(point)), "Could not locate the drag grip"
+    before = windows_position(hwnd)
+    u32.SetForegroundWindow(hwnd)
+    assert u32.SetCursorPos(point.x, point.y), "Could not position the test mouse"
+    u32.mouse_event(0x0002, 0, 0, 0, 0)  # Left button down
+    try:
+        time.sleep(0.25)  # Give WebView2 time to forward the mousedown.
+        for step in range(1, 17):
+            assert u32.SetCursorPos(point.x + step * 4, point.y + step * 3)
+            time.sleep(0.09)
+            after = windows_position(hwnd)
+            if abs(after[0] - before[0]) >= 24 and abs(after[1] - before[1]) >= 12:
+                print(f"native drag: {before} → {after}", flush=True)
+                break
+        else:
+            raise AssertionError(f"Drag grip did not move the native window from {before}")
+    finally:
+        u32.mouse_event(0x0004, 0, 0, 0, 0)  # Always release the left button
 
 
 def run(binary: Path, *, legacy: bool):
@@ -173,6 +220,7 @@ def run(binary: Path, *, legacy: bool):
         env = dict(os.environ, LOCALAPPDATA=temp, HOME=temp, DATABASE_PATH=str(Path(temp) / "fixture.sqlite"))
         app = subprocess.Popen([str(binary)], env=env)
         hwnd = None
+        initial_position = None
         try:
             for expected in ("full", "mini", "restored"):
                 try:
@@ -186,13 +234,19 @@ def run(binary: Path, *, legacy: bool):
                     pinned = expected == "mini"
                     while time.monotonic() < deadline:
                         frame = windows_frame(app.pid)
-                        if frame is not None and frame[1] == pinned:
+                        if frame is not None and frame[1:] == (pinned, not pinned, not pinned):
                             assert hwnd is None or hwnd == frame[0], "Mode change replaced the native window"
                             hwnd = frame[0]
                             break
                         time.sleep(0.12)
                     else:
-                        raise AssertionError(f"Unexpected Windows topmost status in {expected}")
+                        raise AssertionError(f"Unexpected Windows pin/caption/menu in {expected}: {frame}")
+                    if expected == "full":
+                        initial_position = windows_position(hwnd)
+                    elif expected == "mini":
+                        windows_drag(hwnd, result["drag"])
+                    else:
+                        assert windows_position(hwnd) == initial_position, "Full window position did not restore"
                 print(f"{expected}: {result['width']} × {result['height']}", flush=True)
                 ack.set()
             assert app.poll() is None, "App exited during the toggle"

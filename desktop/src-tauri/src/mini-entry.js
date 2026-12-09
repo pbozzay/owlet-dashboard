@@ -11,11 +11,46 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
   window.owletDesktopToggleMini = () => miniLink(at.pathname === "/desktop/mini"
     ? "miniExpand" : "desktopMiniEntry");
 
+  function miniChrome(expand) {
+    document.body.classList.add("desktop-mini-player");
+    const style = document.createElement("style");
+    style.textContent = miniCss;
+    document.head.append(style);
+    const header = expand.closest("header") || expand.parentElement;
+    const grip = document.createElement("span");
+    grip.className = "mini-drag-grip";
+    grip.title = "Drag to move Mini Mode";
+    grip.setAttribute("aria-hidden", "true");
+    grip.textContent = "⋮⋮";
+    header.prepend(grip);
+    header.dataset.miniDrag = "true";
+    expand.setAttribute("aria-label", "Full dashboard");
+    expand.title = "Restore full dashboard (Esc)";
+    expand.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
+      '<path d="M15 4h5v5M20 4l-6 6M9 20H4v-5m0 5 6-6"/></svg><span>Expand</span>';
+    header.addEventListener("mousedown", event => {
+      if (!event.isTrusted || event.button !== 0 || event.target.closest("a,button,input")) return;
+      event.preventDefault();
+      location.assign(new URL("/desktop/mini/_drag", at.origin));
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        expand.click();
+      }
+    });
+  }
+
   function mount() {
     if (at.pathname === "/desktop/mini") {
       // Updated servers render their own view. On an older dashboard, render
       // the bundled view in the same origin, retaining its existing session.
-      if (byId("miniExpand") || at.searchParams.get("desktop") !== "1") return;
+      if (byId("miniExpand")) {
+        miniChrome(byId("miniExpand"));
+        return;
+      }
+      if (at.searchParams.get("desktop") !== "1") return;
       const style = document.createElement("style");
       style.textContent = "html{color-scheme:light dark}body{background:Canvas;color:CanvasText;font:14px system-ui} " + miniCss;
       document.head.append(style);
@@ -42,6 +77,7 @@ function installOwletMiniEntry(miniCss, startLegacyMini) {
         } catch (_) { /* stick with the dashboard root */ }
       }
       byId("miniExpand").href = safeReturn;
+      miniChrome(byId("miniExpand"));
       startLegacyMini();
       return;
     }

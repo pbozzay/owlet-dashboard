@@ -14,6 +14,8 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
+const MINI_PATH: &str = "/desktop/mini";
+const MINI_DRAG_PATH: &str = "/desktop/mini/_drag";
 
 struct ServerProcess(Mutex<Option<CommandChild>>);
 
@@ -21,6 +23,9 @@ struct FullWindow {
     size: tauri::PhysicalSize<u32>,
     position: tauri::PhysicalPosition<i32>,
     maximized: bool,
+    decorated: bool,
+    #[cfg(windows)]
+    menu_visible: bool,
 }
 
 #[derive(Default)]
@@ -43,10 +48,18 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
                 size,
                 position,
                 maximized: win.is_maximized().unwrap_or(false),
+                decorated: win.is_decorated().unwrap_or(true),
+                #[cfg(windows)]
+                menu_visible: win.is_menu_visible().unwrap_or(true),
             });
         }
         let _ = win.unmaximize();
-        let _ = win.set_size(tauri::LogicalSize::new(392.0, 244.0));
+        #[cfg(windows)]
+        let _ = win.hide_menu();
+        if let Err(err) = win.set_decorations(false) {
+            log_line(&format!("could not hide Mini Mode decorations: {err}"));
+        }
+        let _ = win.set_size(tauri::LogicalSize::new(370.0, 220.0));
         if let Err(err) = win.set_always_on_top(true) {
             log_line(&format!("could not pin Mini Mode: {err}"));
         }
@@ -54,6 +67,11 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         let previous = mode.0.lock().unwrap().take();
         if let Some(previous) = previous {
             let _ = win.set_always_on_top(false);
+            let _ = win.set_decorations(previous.decorated);
+            #[cfg(windows)]
+            if previous.menu_visible {
+                let _ = win.show_menu();
+            }
             if previous.maximized {
                 let _ = win.maximize();
             } else {
@@ -285,6 +303,7 @@ fn main() {
                     .unwrap_or_else(|_| "\"\"".into()),
                 include_str!("../../../app/static/mini.js")
             );
+            let drag_app = app.handle().clone();
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -295,10 +314,33 @@ fn main() {
             .center()
             .focused(true)
             .initialization_script(&inject)
+            .on_navigation(move |url| {
+                if url.path() != MINI_DRAG_PATH {
+                    return true;
+                }
+                // The private navigation is always consumed locally. This is
+                // window movement only, never an IPC grant to the web page.
+                if url.query().is_none() && url.fragment().is_none()
+                    && matches!(url.scheme(), "http" | "https")
+                {
+                    let origin = url.origin();
+                    let app = drag_app.clone();
+                    let _ = drag_app.run_on_main_thread(move || {
+                        let Some(win) = app.get_webview_window("main") else { return };
+                        let is_mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
+                        if is_mini && win.url().is_ok_and(|page| {
+                            page.path() == MINI_PATH && page.origin() == origin
+                        }) {
+                            let _ = win.start_dragging();
+                        }
+                    });
+                }
+                false
+            })
             .on_page_load(|win, payload| {
                 use tauri::webview::PageLoadEvent;
                 if payload.event() == PageLoadEvent::Finished {
-                    sync_view_mode(&win, payload.url().path() == "/desktop/mini");
+                    sync_view_mode(&win, payload.url().path() == MINI_PATH);
                 }
             })
             .build();
