@@ -247,6 +247,30 @@ fn place_mini(win: &tauri::WebviewWindow, size: tauri::LogicalSize<f64>) {
     let _ = win.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
 }
 
+fn set_mini_topmost(win: &tauri::WebviewWindow, topmost: bool) {
+    if let Err(err) = win.set_always_on_top(topmost) {
+        log_line(&format!("could not change Mini always-on-top: {err}"));
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOOWNERZORDER, SWP_NOSIZE,
+        };
+        // Keep the Tauri state above, then explicitly apply it to this HWND.
+        // Windows 11 client CI showed borderless Mini without TOPMOST even
+        // though the runtime's setter returned Ok.
+        let Ok(hwnd) = win.hwnd() else { return };
+        let order = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        if let Err(err) = unsafe { SetWindowPos(
+            hwnd, Some(order), 0, 0, 0, 0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+        ) } {
+            log_line(&format!("could not set native Mini always-on-top: {err}"));
+        }
+    }
+}
+
 /// The WebView keeps its origin and session. Only native code can resize/pin
 /// the window, so a remote dashboard never needs extra IPC permissions.
 fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
@@ -281,9 +305,7 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         let _ = win.set_max_size(Some(tauri::LogicalSize::new(720.0, 480.0)));
         let initial_size = mode.1.lock().unwrap().unwrap_or(tauri::LogicalSize::new(350.0, 184.0));
         place_mini(win, initial_size);
-        if let Err(err) = win.set_always_on_top(true) {
-            log_line(&format!("could not pin Mini Mode: {err}"));
-        }
+        set_mini_topmost(win, true);
     } else {
         let previous = mode.0.lock().unwrap().take();
         if let Some(previous) = previous {
@@ -300,7 +322,7 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
             }
             let _ = win.set_min_size(None::<tauri::Size>);
             let _ = win.set_max_size(None::<tauri::Size>);
-            let _ = win.set_always_on_top(false);
+            set_mini_topmost(win, false);
             let _ = win.set_decorations(previous.decorated);
             #[cfg(windows)]
             if previous.menu_visible {
