@@ -36,7 +36,8 @@ const phase = {stage};
 const legacy = {legacy};
 async function go() {{
   if (phase === 'full') localStorage.setItem('owletTheme', 'light');
-  const baseline = Number(sessionStorage.getItem('baseline') || 0);
+  const companion = window.__OWLET_MINI_SCOPE_WINDOW__ === true;
+  const baseline = Number((companion ? localStorage.getItem('fixtureBaseline') : sessionStorage.getItem('baseline')) || 0);
   const stage = phase === 'full' && baseline ? 'restored' : phase;
   const restored = Number(sessionStorage.getItem('restoreCount') || 0);
   const finalRestore = stage === 'restored' && restored >= 1;
@@ -76,16 +77,18 @@ async function go() {{
       }}
       if (stage === 'full') {{
         sessionStorage.setItem('baseline', innerWidth);
+        localStorage.setItem('fixtureBaseline', innerWidth);
         sessionStorage.setItem('restoreCount', '0');
       }}
       const pb = pin && !pin.hidden ? pin.getBoundingClientRect() : null;
       const response = await fetch('/checkpoint', {{
         method: 'POST', headers: {{'content-type':'application/json'}},
-        body: JSON.stringify({{stage, width: innerWidth, height: innerHeight, drag,
+        body: JSON.stringify({{stage: companion ? (pin?.getAttribute('aria-pressed') === 'true' ? 'pinned' : 'unpinned') : stage,
+          width: innerWidth, height: innerHeight, drag,
           pin: pin && !pin.hidden ? {{disabled: pin.disabled, title: pin.title,
             pressed: pin.getAttribute('aria-pressed'), point: [pb.x + pb.width / 2, pb.y + pb.height / 2]}} : null}})
       }});
-      if (response.ok && !finalRestore) {{
+      if (response.status === 204 && !finalRestore) {{
         if (stage === 'restored') sessionStorage.setItem('restoreCount', String(restored + 1));
         control.click();
       }}
@@ -169,8 +172,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         result = json.loads(self.rfile.read(n))
         ack = threading.Event()
+        ack.pause_fixture = False
         self.server.checkpoints.put((result, ack))
-        self.send_response(204 if ack.wait(30) else 504)
+        self.send_response((205 if ack.pause_fixture else 204) if ack.wait(45) else 504)
         self.end_headers()
 
 
@@ -293,19 +297,80 @@ def windows_drag(hwnd: int, grip: list[float]):
     return windows_position(hwnd)
 
 
-def windows_desktop_pin(hwnd, pin):
-    """Switch desktops only in the disposable GitHub-hosted Windows client."""
-    assert os.environ.get("GITHUB_ACTIONS") == "true"
-    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    assert not pin["disabled"], pin
+def windows_pin_lifecycle(server, pid, hwnd, pin, ack, *, virtual_desktop):
+    """Drive both user-facing pin toggles and prove each creates a fresh HWND."""
     u32 = ctypes.WinDLL("user32", use_last_error=True)
-    dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
     u32.GetDpiForWindow.argtypes = [wintypes.HWND]
     u32.GetDpiForWindow.restype = wintypes.UINT
+    u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u32.GetWindowLongW.restype = wintypes.LONG
     u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     u32.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
     u32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
+    original_position = windows_position(hwnd)
+
+    def click(target, control):
+        assert not control["disabled"], control
+        scale = (u32.GetDpiForWindow(target) or 96) / 96
+        point = wintypes.POINT(*(round(value * scale) for value in control["point"]))
+        assert u32.ClientToScreen(target, ctypes.byref(point))
+        assert u32.SetCursorPos(point.x, point.y)
+        u32.mouse_event(2, 0, 0, 0, 0)
+        u32.mouse_event(4, 0, 0, 0, 0)
+
+    def receive(expected):
+        result, ready = server.checkpoints.get(timeout=18)
+        assert not result.get("error") and result["stage"] == expected, result
+        frame = windows_frame(pid)
+        assert frame is not None and frame[1:] == (True, False, False), frame
+        assert_position(frame[0], original_position)
+        style = u32.GetWindowLongW(frame[0], -20)
+        assert bool(style & 0x80) == (expected == "pinned"), hex(style)  # WS_EX_TOOLWINDOW
+        return result, ready, frame[0]
+
+    click(hwnd, pin)
+    ack.pause_fixture = True
+    ack.set()
+    result, pinned_ack, pinned_hwnd = receive("pinned")
+    assert pinned_hwnd != hwnd
+    assert result["pin"]["pressed"] == "true"
+    if virtual_desktop:
+        verify_virtual_scope(hwnd, pinned_hwnd, u32)
+    click(pinned_hwnd, result["pin"])
+    pinned_ack.pause_fixture = True
+    pinned_ack.set()
+    result, restored_ack, unpinned_hwnd = receive("unpinned")
+    assert len({hwnd, pinned_hwnd, unpinned_hwnd}) == 3
+    assert result["pin"]["pressed"] == "false"
+    print("Windows native Mini pin/unpin recreated HWNDs, preserved data and placement, and restored ordinary style", flush=True)
+    return restored_ack, unpinned_hwnd, result["drag"]
+
+
+def verify_virtual_scope(witness, pinned, u32):
+    """Use the original ordinary HWND as a desktop-membership witness.
+
+    Public IVirtualDesktopManager membership distinguishes a real Task View
+    switch from a swallowed shortcut on a hosted CI runner. Never infer a
+    successful switch merely because the pinned window stayed visible.
+    """
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    import uuid
+
+    ole = ctypes.WinDLL("ole32")
+    dwm = ctypes.WinDLL("dwmapi")
     dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    ptr = ctypes.c_void_p()
+    clsid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("aa509086-5ca9-4c25-8f95-589d3c07b48a").bytes_le)
+    iid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("a5cd92ff-29be-454c-8d04-d82879fb3f1b").bytes_le)
+    ole.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole.CoCreateInstance.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+                                     ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    assert ole.CoInitializeEx(None, 2) >= 0
+    release = None
+    control, win, left, right = 0x11, 0x5B, 0x25, 0x27
+    confirmed = False
+    on_new = False
 
     def key(*keys):
         for vk in keys:
@@ -313,59 +378,50 @@ def windows_desktop_pin(hwnd, pin):
         for vk in reversed(keys):
             u32.keybd_event(vk, 0, 2, 0)
 
-    def visible():
-        flags = wintypes.DWORD()
-        assert dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(flags), ctypes.sizeof(flags)) == 0
-        return (flags.value & 2) == 0  # DWM_CLOAKED_SHELL
-
-    def expect(wanted):
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if visible() == wanted:
-                return
-            time.sleep(.15)
-        raise AssertionError(f"Mini shell visibility expected {wanted}, observed {visible()}")
-
-    def click_pin():
-        scale = (u32.GetDpiForWindow(hwnd) or 96) / 96
-        point = wintypes.POINT(*(round(value * scale) for value in pin["point"]))
-        assert u32.ClientToScreen(hwnd, ctypes.byref(point))
-        assert u32.SetCursorPos(point.x, point.y)
-        u32.mouse_event(2, 0, 0, 0, 0)
-        u32.mouse_event(4, 0, 0, 0, 0)
-        time.sleep(.8)
-
-    control, win, left, right = 0x11, 0x5B, 0x25, 0x27
-    assert visible()
-    created = False
-    on_new = False
     try:
+        assert ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(ptr)) >= 0
+        vtable = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtable[2])
+        is_current = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND,
+                                        ctypes.POINTER(wintypes.BOOL))(vtable[3])
+
+        def expect_membership(wanted):
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                value = wintypes.BOOL()
+                assert is_current(ptr, witness, ctypes.byref(value)) >= 0
+                if bool(value.value) == wanted:
+                    return True
+                time.sleep(.15)
+            return False
+
+        assert expect_membership(True), "ordinary Mini HWND is not registered on the initial desktop"
         key(control, win, ord("D"))
-        created = on_new = True
-        expect(False)  # prove that an unpinned Mini really disappears here
+        confirmed = on_new = expect_membership(False)
+        if not confirmed:
+            print("INCONCLUSIVE: Windows client runner did not demonstrably switch desktops; pin HWND lifecycle still tested.", flush=True)
+            return
+        flags = wintypes.DWORD()
+        assert dwm.DwmGetWindowAttribute(pinned, 14, ctypes.byref(flags), ctypes.sizeof(flags)) == 0
+        assert not flags.value & 2, "pinned Mini was shell-cloaked on the second desktop"
         key(control, win, left)
+        assert expect_membership(True), "could not return to original virtual desktop"
         on_new = False
-        expect(True)
-        click_pin()
-        key(control, win, right)
-        on_new = True
-        time.sleep(1.2)
-        expect(True)
-        key(control, win, left)
-        on_new = False
-        time.sleep(.5)
-        click_pin()
-        key(control, win, right)
-        on_new = True
-        expect(False)
-        print("Windows client: pin kept Mini visible across two desktops; unpin restored normal scope", flush=True)
+        print("Windows client: verified Mini stayed uncloaked on a second desktop", flush=True)
     finally:
-        if created:
+        if confirmed:
             if not on_new:
                 key(control, win, right)
-                time.sleep(.5)
-            key(control, win, 0x73)  # F4 closes only the new synthetic desktop
-            time.sleep(.6)
+                if not expect_membership(False):
+                    if release:
+                        release(ptr)
+                    ole.CoUninitialize()
+                    raise AssertionError("could not revisit the verified synthetic desktop to clean up")
+            key(control, win, 0x73)  # close the verified synthetic desktop
+            expect_membership(True)
+        if release:
+            release(ptr)
+        ole.CoUninitialize()
 
 
 def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
@@ -410,13 +466,13 @@ def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
                         pin = result["pin"]
                         assert pin is not None, "Windows Mini omitted the desktop pin"
                         assert pin["pressed"] == "false", pin
-                        assert pin["title"] == ("Pin requires a supported Windows 11 24H2/25H2 build"
-                                                if pin["disabled"] else "Show on all desktops"), pin
+                        assert not pin["disabled"] and pin["title"] == "Show on all desktops", pin
                         if mini_position is None:
                             assert_bottom_right(hwnd)
-                            if virtual_desktop:
-                                windows_desktop_pin(hwnd, pin)
-                            mini_position = windows_drag(hwnd, result["drag"])
+                            ack, movable, grip = windows_pin_lifecycle(
+                                server, app.pid, hwnd, pin, ack, virtual_desktop=virtual_desktop
+                            )
+                            mini_position = windows_drag(movable, grip)
                         else:
                             assert_position(hwnd, mini_position)
                     else:

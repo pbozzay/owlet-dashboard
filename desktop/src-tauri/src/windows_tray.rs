@@ -305,7 +305,7 @@ pub fn close_to_tray(win: &WebviewWindow) -> bool {
 }
 
 fn restore(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("main") else { return };
+    let Some(win) = crate::active_window(app) else { return };
     let state = app.state::<TrayState>();
     state.generation.fetch_add(1, Ordering::SeqCst);
     let watermark = state.watermark.lock().unwrap().take();

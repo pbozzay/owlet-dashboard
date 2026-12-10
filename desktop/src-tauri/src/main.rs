@@ -38,8 +38,6 @@ struct FullWindow {
     decorated: bool,
     #[cfg(windows)]
     menu_visible: bool,
-    #[cfg(windows)]
-    mini_owns_desktop_pin: bool,
 }
 
 #[derive(Default)]
@@ -95,6 +93,7 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
     use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
     use windows::core::PWSTR;
     let app = win.app_handle().clone();
+    let label = win.label().to_owned();
     if let Err(err) = win.with_webview(move |view| {
         let install = || -> windows::core::Result<()> {
             let webview = unsafe { view.controller().CoreWebView2()? };
@@ -116,7 +115,7 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                 let mut source = PWSTR::null();
                 unsafe { args.Source(&mut source)? };
                 let Ok(url) = tauri::Url::parse(&take_pwstr(source)) else { return Ok(()) };
-                let Some(win) = app.get_webview_window("main") else { return Ok(()) };
+                let Some(win) = active_window(&app).filter(|win| win.label() == label) else { return Ok(()) };
                 if signal == "owlet:desktop:tray-page-ready" {
                     windows_tray::page_loaded(&win, &url);
                     return Ok(());
@@ -131,36 +130,32 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
                     return Ok(());
                 }
                 let mode = win.state::<ViewMode>();
-                let mut state = mode.0.lock().unwrap();
-                if let Some(mini) = state.as_mut() {
-                    if desktop_pin {
-                        // Only the active Mini document can operate its own native pin.
-                        if win.url().ok().as_ref() != Some(&url) {
-                            return Ok(());
-                        }
-                        let before = windows_desktops::query_pin(&win);
-                        let after = match (signal.as_str(), before) {
-                            ("owlet:desktop:pin", Some(false)) => {
-                                let result = windows_desktops::set_pin(&win, true);
-                                mini.mini_owns_desktop_pin = result == Some(true);
-                                result
-                            }
-                            ("owlet:desktop:unpin", Some(true)) => {
-                                let result = windows_desktops::set_pin(&win, false);
-                                if result == Some(false) { mini.mini_owns_desktop_pin = false; }
-                                result
-                            }
-                            _ => before,
-                        };
-                        windows_desktops::report(&win, after);
-                    } else {
-                        drop(state);
-                        start_windows_mini_drag(win.clone());
-                    }
-                } else if desktop_pin && signal == "owlet:desktop:read-pin" {
-                    // A page load may install controls before the native window's
-                    // corresponding Finished event. A short retry stays in the page.
+                if mode.0.lock().unwrap().is_none() || win.url().ok().as_ref() != Some(&url) {
                     return Ok(());
+                }
+                if desktop_pin {
+                    let pin = windows_desktops::is_pinned(&win);
+                    let desired = match signal.as_str() {
+                        "owlet:desktop:pin" => true,
+                        "owlet:desktop:unpin" => false,
+                        _ => pin,
+                    };
+                    if desired == pin {
+                        windows_desktops::report(&win, pin, false);
+                    } else {
+                        let app = app.clone();
+                        let dispatch = app.clone();
+                        let _ = dispatch.run_on_main_thread(move || {
+                            // WebView2 callbacks must unwind before creating or destroying a webview.
+                            if active_window(&app).is_some_and(|active| active.label() == win.label()
+                                && active.url().ok().as_ref() == Some(&url))
+                            {
+                                windows_desktops::replace(&win, url, desired);
+                            }
+                        });
+                    }
+                } else {
+                    start_windows_mini_drag(win.clone());
                 }
                 Ok(())
             }));
@@ -176,8 +171,9 @@ fn install_windows_mini_drag(win: &tauri::WebviewWindow) {
 
 fn close_mini_window(win: &tauri::WebviewWindow) {
     let app = win.app_handle().clone();
+    let label = win.label().to_owned();
     let _ = app.clone().run_on_main_thread(move || {
-        let Some(win) = app.get_webview_window("main") else { return };
+        let Some(win) = active_window(&app).filter(|active| active.label() == label) else { return };
         let mini = win.state::<ViewMode>().0.lock().unwrap().is_some();
         if mini && win.url().is_ok_and(|page| matches!(page.scheme(), "http" | "https")
                 && matches!(page.path(), MINI_PATH | MINI_LEGACY_PATH))
@@ -296,8 +292,6 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
                 decorated: win.is_decorated().unwrap_or(true),
                 #[cfg(windows)]
                 menu_visible: win.is_menu_visible().unwrap_or(true),
-                #[cfg(windows)]
-                mini_owns_desktop_pin: false,
             });
         }
         let _ = win.unmaximize();
@@ -312,33 +306,34 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         place_mini(win, initial_size);
         set_mini_topmost(win, true);
     } else {
-        let previous = mode.0.lock().unwrap().take();
-        if let Some(previous) = previous {
-            remember_mini_position(win);
-            #[cfg(windows)]
-            if previous.mini_owns_desktop_pin {
-                let _ = windows_desktops::set_pin(win, false);
-            }
-            if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
-                let logical = size.to_logical::<f64>(scale);
-                *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
-                    logical.width.clamp(270.0, 720.0), logical.height.clamp(155.0, 480.0),
-                ));
-            }
-            let _ = win.set_min_size(None::<tauri::Size>);
-            let _ = win.set_max_size(None::<tauri::Size>);
-            set_mini_topmost(win, false);
-            let _ = win.set_decorations(previous.decorated);
-            #[cfg(windows)]
-            if previous.menu_visible {
-                let _ = win.show_menu();
-            }
-            if previous.maximized {
-                let _ = win.maximize();
-            } else {
-                let _ = win.set_position(previous.position);
-                let _ = win.set_size(previous.size);
-            }
+        restore_full_window(win, win);
+    }
+}
+
+fn restore_full_window(win: &tauri::WebviewWindow, mini: &tauri::WebviewWindow) {
+    let mode = win.state::<ViewMode>();
+    let previous = mode.0.lock().unwrap().take();
+    if let Some(previous) = previous {
+        remember_mini_position(mini);
+        if let (Ok(size), Ok(scale)) = (mini.inner_size(), mini.scale_factor()) {
+            let logical = size.to_logical::<f64>(scale);
+            *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
+                logical.width.clamp(270.0, 720.0), logical.height.clamp(155.0, 480.0),
+            ));
+        }
+        let _ = win.set_min_size(None::<tauri::Size>);
+        let _ = win.set_max_size(None::<tauri::Size>);
+        set_mini_topmost(win, false);
+        let _ = win.set_decorations(previous.decorated);
+        #[cfg(windows)]
+        if previous.menu_visible {
+            let _ = win.show_menu();
+        }
+        if previous.maximized {
+            let _ = win.maximize();
+        } else {
+            let _ = win.set_position(previous.position);
+            let _ = win.set_size(previous.size);
         }
     }
 }
@@ -435,7 +430,7 @@ fn set_app_user_model_id(identifier: &str) {
 fn show_native_toast(app: tauri::AppHandle, title: String, body: String) {
     #[cfg(windows)]
     if !windows_tray::is_hidden(&app)
-        && app.get_webview_window("main").and_then(|win| win.url().ok())
+        && active_window(&app).and_then(|win| win.url().ok())
             .is_some_and(|page| !is_sample_origin(&page))
     {
         windows_toast(&app, title, body, "dashboard alert");
@@ -470,7 +465,7 @@ fn windows_toast(app: &tauri::AppHandle, title: String, body: String, reason: &'
 /// Show a short message in the window without a dialog plugin — a plain alert
 /// on whatever page is loaded (works in local and remote mode alike).
 fn alert(app: &tauri::AppHandle, message: &str) {
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = active_window(app) {
         // JSON-encode so quotes/newlines in the message can't break the eval.
         let json = serde_json::to_string(message).unwrap_or_else(|_| "\"\"".into());
         let _ = win.eval(&format!("window.alert({json})"));
@@ -539,11 +534,35 @@ async fn run_update(app: tauri::AppHandle, silent: bool) {
     }
 }
 
+// Pinning creates a new native Mini handle. Route menus/tray to the active
+// surface without ever changing the main window's desktop membership.
+fn active_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    #[cfg(windows)]
+    if let Some(win) = windows_desktops::active_mini(app) {
+        return Some(win);
+    }
+    app.get_webview_window("main")
+}
+
+fn mini_initialization(app: &tauri::AppHandle) -> String {
+    let version = app.package_info().version.to_string();
+    format!(
+        "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;\n{}\ninstallOwletMiniEntry({}, function () {{ {} }}, {});",
+        serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into()),
+        concat!(include_str!("mini-controls.js"), "\n", include_str!("mini-entry.js")),
+        serde_json::to_string(include_str!("../../../app/static/mini.css"))
+            .unwrap_or_else(|_| "\"\"".into()),
+        include_str!("../../../app/static/mini.js"),
+        cfg!(windows)
+    )
+}
+
 fn main() {
     log_line("--- app start ---");
     let builder = tauri::Builder::default();
     #[cfg(windows)]
-    let builder = builder.manage(windows_tray::TrayState::default());
+    let builder = builder.manage(windows_tray::TrayState::default())
+        .manage(windows_desktops::DesktopMini::default());
     let app = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -577,7 +596,7 @@ fn main() {
                 tauri::async_runtime::spawn(run_update(app, false));
                 return;
             }
-            if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = active_window(app) {
                 if id == "switch" {
                     if let Ok(url) = launcher_url().parse::<tauri::Url>() {
                         let _ = win.navigate(url);
@@ -615,16 +634,7 @@ fn main() {
             // Hand the web UI our own version so it can show which desktop build
             // is running — this is the value the updater compares, so it's the
             // one that proves an update actually landed. Runs before page scripts.
-            let version = app.package_info().version.to_string();
-            let inject = format!(
-                "window.__OWLET_APP_VERSION__ = {}; window.__OWLET_MINI_MODE__ = true;\n{}\ninstallOwletMiniEntry({}, function () {{ {} }}, {});",
-                serde_json::to_string(&version).unwrap_or_else(|_| "\"\"".into()),
-                concat!(include_str!("mini-controls.js"), "\n", include_str!("mini-entry.js")),
-                serde_json::to_string(include_str!("../../../app/static/mini.css"))
-                    .unwrap_or_else(|_| "\"\"".into()),
-                include_str!("../../../app/static/mini.js"),
-                cfg!(windows)
-            );
+            let inject = mini_initialization(app.handle());
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -663,6 +673,10 @@ fn main() {
             .on_page_load(|win, payload| {
                 use tauri::webview::PageLoadEvent;
                 if payload.event() == PageLoadEvent::Finished {
+                    #[cfg(windows)]
+                    if windows_desktops::active_mini(win.app_handle()).is_some() {
+                        return; // the hidden original may finish an earlier navigation
+                    }
                     sync_view_mode(&win, matches!(payload.url().path(), MINI_PATH | MINI_LEGACY_PATH));
                     #[cfg(windows)]
                     windows_tray::page_loaded(&win, payload.url());

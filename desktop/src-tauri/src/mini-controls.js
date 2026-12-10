@@ -268,18 +268,17 @@ function installOwletMiniControls(windows) {
   if (windows) {
     let pinned = null, replied = false;
     const sendPin = action => window.chrome?.webview?.postMessage("owlet:desktop:" + action);
-    function updatePin(state, reason) {
+    function updatePin(state, failed) {
       replied = true;
       pinned = typeof state === "boolean" ? state : null;
       pin.disabled = pinned === null;
-      pin.title = pinned === null ? (reason === "unsupported" ? "Pin requires a supported Windows 11 24H2/25H2 build"
-        : reason === "explorer" ? "Windows Explorer did not make desktop pinning available"
-        : "Desktop pin did not respond")
+      pin.title = pinned === null ? "Desktop pin did not respond"
+        : failed ? "Could not change desktop pin; try again"
         : pinned ? "Keep on this desktop" : "Show on all desktops";
       pin.setAttribute("aria-label", pin.title);
       pin.setAttribute("aria-pressed", String(pinned === true));
     }
-    window.addEventListener("owlet-native-desktop-pin", event => updatePin(event.detail, event.unavailable));
+    window.addEventListener("owlet-native-desktop-pin", event => updatePin(event.detail, event.failed));
     pin.disabled = true;
     pin.title = "Checking desktop pin";
     for (const delay of [100, 350, 1000]) {
