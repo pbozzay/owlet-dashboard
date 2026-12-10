@@ -97,7 +97,7 @@ class SampleStream:
                 feed = day.replace(hour=hour, minute=rng.randrange(0, 26), second=0, microsecond=0)
                 if first <= feed <= end:
                     await self.store.create_care_event(
-                        account_id=self.account_id, at=feed, kind="feed",
+                        account_id=self.account_id, at=feed, kind="Feeding",
                         method="bottle", amount_ml=rng.randint(65, 155), note="Synthetic feed",
                     )
         await self.emit(now)

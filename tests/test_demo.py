@@ -49,7 +49,7 @@ def test_rhythms_sample_has_two_weeks_of_meaningful_rollups(tmp_path: Path):
             assert min(row["min_oxygen_saturation"] for row in rows
                        if row["min_oxygen_saturation"] is not None) < 90
         feed_events = client.get("/api/events", params={"hours": 336}).json()["events"]
-        assert len([event for event in feed_events if event["kind"] == "feed"]) >= 50
+        assert len([event for event in feed_events if event["kind"] == "Feeding"]) >= 50
 
 
 def test_sample_scenarios_follow_real_normalizer_and_store(tmp_path: Path):
