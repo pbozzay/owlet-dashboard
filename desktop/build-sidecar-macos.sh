@@ -7,10 +7,11 @@ case "$(uname -m)" in
   x86_64) target=x86_64-apple-darwin ;;
   *) echo "Unsupported macOS architecture" >&2; exit 1 ;;
 esac
+asset_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../app/static" && pwd)"
 python -m PyInstaller --onefile --name owlet-server \
   --distpath desktop/dist --workpath desktop/build --specpath desktop \
   --paths . --collect-submodules uvicorn --collect-submodules app \
-  --collect-data tzdata --add-data "app/static:app/static" \
+  --collect-data tzdata --add-data "${asset_dir}:app/static" \
   --hidden-import aiosqlite --noconfirm desktop/server_entry.py
 mkdir -p desktop/src-tauri/binaries
 install -m 755 desktop/dist/owlet-server "desktop/src-tauri/binaries/owlet-server-$target"
