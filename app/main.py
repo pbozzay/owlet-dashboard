@@ -1151,6 +1151,7 @@ def create_app(
                 "oxygen": reading.oxygen_saturation,
                 "heart_rate": reading.heart_rate,
                 "battery": reading.battery,
+                "charging": reading.charging,
                 "reporting": not is_offline_reading(reading) and (
                     reading.oxygen_saturation is not None or reading.heart_rate is not None
                 ),

@@ -37,17 +37,34 @@ function installOwletMiniControls(windows) {
   const tiles = el("miniTiles");
   let current = null, latest = null, trigger = null, screen = "dashboard";
   let points = [];
+  function ranges() {
+    const p = window.owletMiniDashboardPreferences || {};
+    const valid = (n, fallback) => Number.isFinite(n) && n >= 70 && n <= 99 ? Math.round(n) : fallback;
+    const warn = valid(p.o2_warn_threshold, 90);
+    return {warn, critical: Math.min(warn - 1, valid(p.o2_critical_threshold, 86))};
+  }
   const windowMs = 15 * 60 * 1000;
   function apply() {
+    const range = ranges();
+    const oxygen = current?.oxygen;
+    const oxygenSeverity = Number.isFinite(oxygen)
+      ? oxygen < range.critical ? "critical" : oxygen < range.warn ? "warning" : ""
+      : "";
+    const batteryLow = Number.isFinite(current?.battery) && current.battery <= 10 && !current.charging;
+    let warning = batteryLow || oxygenSeverity === "warning";
     for (const item of tiles.querySelectorAll("[data-metric]")) {
       item.hidden = !prefs.shown.includes(item.dataset.metric);
       const metric = item.dataset.metric;
       const flagged = fields.some(([key, , field, , compare]) => field === metric && current &&
         Number.isFinite(current[field]) && Number.isFinite(prefs.thresholds[key]) &&
         compare(current[field], prefs.thresholds[key]));
-      if (flagged) item.dataset.flagged = "";
+      warning ||= flagged;
+      const severity = metric === "oxygen" && oxygenSeverity ? oxygenSeverity
+        : flagged || (metric === "battery" && batteryLow) ? "warning" : "";
+      if (severity) item.dataset.flagged = severity;
       else delete item.dataset.flagged;
     }
+    document.body.dataset.miniSeverity = oxygenSeverity === "critical" ? "critical" : warning ? "warning" : "none";
     el("miniAlert").hidden = !prefs.notices;
     const flags = fields.filter(([key, , field, , compare]) => current &&
       Number.isFinite(current[field]) && Number.isFinite(prefs.thresholds[key]) &&
@@ -153,7 +170,8 @@ function installOwletMiniControls(windows) {
     text.className = "mini-graph-status";
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.id = "miniChart";
-    svg.setAttribute("viewBox", "0 0 300 84");
+    svg.setAttribute("viewBox", "0 0 300 132");
+    svg.dataset.metric = metric;
     svg.setAttribute("role", "img");
     svg.setAttribute("aria-label", "Live line graph of " + metrics[metric].title.toLowerCase());
     dialog.append(text, svg);
@@ -173,25 +191,58 @@ function installOwletMiniControls(windows) {
     svg.replaceChildren();
     if (!recent.length) return;
     const create = tag => document.createElementNS(svg.namespaceURI, tag);
-    const min = Math.min(...recent.map(p => p[screen]));
-    const high = Math.max(...recent.map(p => p[screen]));
-    const y = v => 74 - ((v - min + 0.5) / (high - min + 1)) * 64;
-    // Grow the time scale with this visit; use wall time to preserve gaps.
+    const values = recent.map(p => p[screen]);
+    const bottom = 102, top = 12, left = 27, right = 294;
+    const observedMin = Math.min(...values), observedMax = Math.max(...values);
+    const padding = Math.max(screen === "heart_rate" ? 5 : 2, (observedMax - observedMin) * .12);
+    const min = Math.floor(observedMin - padding);
+    const high = Math.ceil(observedMax + padding);
+    const y = v => bottom - ((v - min) / (high - min)) * (bottom - top);
     const end = Math.max(recent[0].at + 60000, now);
     const start = Math.max(now - windowMs, recent[0].at);
-    const x = t => 4 + (t - start) * 292 / (end - start);
-    const path = create("path");
-    path.setAttribute("d", recent.map((p, i) =>
-      (i && p.segment === recent[i - 1].segment && p.at - recent[i - 1].at <= 30000 ? "L" : "M") +
-      x(p.at).toFixed(1) + " " + y(p[screen]).toFixed(1)).join(" "));
-    path.setAttribute("class", "mini-chart-line");
+    const x = t => left + (t - start) * (right - left) / (end - start);
+    const node = (tag, attrs, txt) => {
+      const result = create(tag);
+      for (const [key, value] of Object.entries(attrs)) result.setAttribute(key, value);
+      if (txt) result.textContent = txt;
+      return result;
+    };
+    for (let i = 0; i <= 3; i++) {
+      const v = min + (high - min) * i / 3;
+      svg.append(node("line", {x1:left, x2:right, y1:y(v), y2:y(v), class:"mini-chart-grid"}),
+        node("text", {x:1, y:y(v)+3, class:"mini-chart-label"}, String(Math.round(v))));
+    }
+    if (screen === "oxygen") {
+      const limits = ranges();
+      for (const tier of ["warn", "critical"]) {
+        const v = limits[tier];
+        if (v > min && v < high) svg.append(node("line", {x1:left, x2:right, y1:y(v), y2:y(v),
+          class:"mini-chart-threshold " + tier}));
+      }
+    }
+    const groups = [];
+    recent.forEach((p, i) => {
+      if (!i || p.segment !== recent[i - 1].segment || p.at - recent[i - 1].at > 30000) groups.push([]);
+      groups[groups.length - 1].push(p);
+    });
+    const gradient = node("linearGradient", {id:"miniArea", x1:0, x2:0, y1:0, y2:1});
+    gradient.append(node("stop", {offset:"0%", "stop-color":"currentColor", "stop-opacity":".2"}),
+      node("stop", {offset:"100%", "stop-color":"currentColor", "stop-opacity":"0"}));
+    const defs = create("defs");
+    defs.append(gradient);
+    svg.append(defs);
+    for (const group of groups) {
+      const coords = group.map(p => x(p.at).toFixed(1) + " " + y(p[screen]).toFixed(1));
+      const d = "M" + coords.join(" L");
+      if (coords.length > 1) svg.append(node("path", {d:d + " L" + x(group[group.length - 1].at) + " " + bottom +
+        " L" + x(group[0].at) + " " + bottom + " Z", fill:"url(#miniArea)"}));
+      svg.append(node("path", {d, class:"mini-chart-line"}));
+    }
     const last = recent[recent.length - 1];
-    const dot = create("circle");
-    dot.setAttribute("cx", x(last.at));
-    dot.setAttribute("cy", y(last[screen]));
-    dot.setAttribute("r", "3");
-    dot.setAttribute("class", "mini-chart-dot");
-    svg.append(path, dot);
+    svg.append(node("circle", {cx:x(last.at), cy:y(last[screen]), r:3, class:"mini-chart-dot"}));
+    const time = t => new Date(t).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+    svg.append(node("text", {x:left, y:123, class:"mini-chart-label"}, time(start)),
+      node("text", {x:right, y:123, "text-anchor":"end", class:"mini-chart-label"}, time(end)));
   }
 
   let segment = 0;
@@ -217,16 +268,18 @@ function installOwletMiniControls(windows) {
   if (windows) {
     let pinned = null, replied = false;
     const sendPin = action => window.chrome?.webview?.postMessage("owlet:desktop:" + action);
-    function updatePin(state) {
+    function updatePin(state, reason) {
       replied = true;
       pinned = typeof state === "boolean" ? state : null;
       pin.disabled = pinned === null;
-      pin.title = pinned === null ? "Desktop pin unavailable on this Windows build"
+      pin.title = pinned === null ? (reason === "unsupported" ? "Pin requires a supported Windows 11 24H2/25H2 build"
+        : reason === "explorer" ? "Windows Explorer did not make desktop pinning available"
+        : "Desktop pin did not respond")
         : pinned ? "Keep on this desktop" : "Show on all desktops";
       pin.setAttribute("aria-label", pin.title);
       pin.setAttribute("aria-pressed", String(pinned === true));
     }
-    window.addEventListener("owlet-native-desktop-pin", event => updatePin(event.detail));
+    window.addEventListener("owlet-native-desktop-pin", event => updatePin(event.detail, event.unavailable));
     pin.disabled = true;
     pin.title = "Checking desktop pin";
     for (const delay of [100, 350, 1000]) {

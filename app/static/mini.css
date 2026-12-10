@@ -117,3 +117,55 @@ body.desktop-mini-player::after {
 .desktop-mini-player #miniTitle {
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+
+/* Same palette and signal treatments as the full dashboard. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] body.desktop-mini-player {
+  --mini-bg: #faf7f2;
+  --mini-panel: #fff;
+  --mini-muted: #57534e;
+  --mini-border: #e7e0d5;
+  --mini-chart-o2: #2563eb;
+  --mini-chart-hr: #a21caf;
+  --mini-chart-battery: #15803d;
+  color: #1c1917;
+}
+:root[data-theme="dark"] body.desktop-mini-player {
+  --mini-border: #455972;
+  --mini-chart-o2: #93c5fd;
+  --mini-chart-hr: #e879f9;
+  --mini-chart-battery: #4ade80;
+}
+.desktop-mini-player #miniExpand,
+.desktop-mini-player .mini-icon,
+.desktop-mini-player .mini-preferences fieldset { border-color: var(--mini-border, #455972); }
+.desktop-mini-player .mini-preferences input[type=number] { color-scheme: inherit; }
+.desktop-mini-player #miniStatus {
+  flex: none; width: 9px; height: 9px; border-radius: 50%; margin: 0;
+  background: var(--mini-signal, #94a3b8); font-size: 0; position: relative;
+}
+.desktop-mini-player #miniStatus[data-signal="live"]::after {
+  content: ""; position: absolute; inset: 0; border: 1px solid currentColor;
+  border-color: var(--mini-signal, #16dc60); border-radius: inherit;
+  animation: mini-signal-pulse 1.9s ease-out infinite;
+}
+@keyframes mini-signal-pulse { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
+@media (prefers-reduced-motion: reduce) {
+  .desktop-mini-player #miniStatus[data-signal="live"]::after { animation: none; }
+}
+body.desktop-mini-player[data-mini-severity="warning"] { box-shadow: inset 0 0 0 2px #d97706, inset 0 0 26px #f59e0b26; }
+body.desktop-mini-player[data-mini-severity="critical"] { box-shadow: inset 0 0 0 2px #dc2626, inset 0 0 28px #ef444433; }
+.desktop-mini-player [data-metric][data-flagged="warning"] { border-color: #d97706; }
+.desktop-mini-player [data-metric][data-flagged="critical"] { border-color: #dc2626; }
+:root[data-theme="light"] .desktop-mini-player #miniRule { color: #92400e; }
+:root[data-theme="light"] .desktop-mini-player .mini-form-error { color: #b91c1c; }
+.desktop-mini-player #miniChart { color: var(--mini-chart-o2); }
+.desktop-mini-player #miniChart[data-metric="heart_rate"] { color: var(--mini-chart-hr); }
+.desktop-mini-player #miniChart[data-metric="battery"] { color: var(--mini-chart-battery); }
+.desktop-mini-player .mini-chart-grid { stroke: var(--mini-muted); opacity: .23; }
+.desktop-mini-player .mini-chart-label { fill: var(--mini-muted); font-size: 9px; }
+.desktop-mini-player .mini-chart-threshold { stroke: #d97706; stroke-dasharray: 3 3; opacity: .7; }
+.desktop-mini-player .mini-chart-threshold.critical { stroke: #dc2626; }
+.desktop-mini-player .mini-chart-line { stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.desktop-mini-player .mini-chart-dot { fill: currentColor; }

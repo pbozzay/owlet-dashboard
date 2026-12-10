@@ -1239,7 +1239,8 @@ SHELL_JS = """<script>
     var lastToasted = Number(localStorage.getItem('owletLastToastId') || 0);
     if (latest.id <= lastToasted) return;
     localStorage.setItem('owletLastToastId', String(latest.id));
-    var wantsPing = latest.severity === 'critical' || latest.event_type === 'night_readiness';
+    var wantsPing = latest.severity === 'critical' || latest.event_type === 'night_readiness'
+      || (tauriInvoke() && latest.event_type === 'battery_threshold_10');
     if (wantsPing) {
       pingDevice(
         latest.title,

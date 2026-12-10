@@ -16,6 +16,18 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
 
   function miniChrome(expand) {
     document.body.classList.add("desktop-mini-player");
+    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      let saved = "auto";
+      try { saved = localStorage.getItem("owletTheme") || "auto"; } catch (_) {}
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark"
+        ? saved : systemTheme.matches ? "dark" : "light";
+    };
+    applyTheme();
+    systemTheme.addEventListener("change", applyTheme);
+    window.addEventListener("storage", event => {
+      if (event.key === "owletTheme" || event.key === null) applyTheme();
+    });
     const style = document.createElement("style");
     style.textContent = miniCss;
     document.head.append(style);
@@ -26,17 +38,19 @@ function installOwletMiniEntry(miniCss, startMiniData, windows) {
     if (label) {
       label.id = "miniTitle";
       label.textContent = sample ? "Sample Owlet" : "Owlet";
+      const status = byId("miniStatus");
+      if (status?.closest("[data-bundled-mini]")) label.insertAdjacentElement("afterend", status);
       const account = at.searchParams.get("account") || sessionStorage.getItem("owletViewAccount");
       fetch("/api/accounts", { cache: "no-store", redirect: "error" }).then(response => {
         if (!response.ok) throw Error("Profile unavailable");
         return response.json();
       }).then(data => {
-        if (sample) return;
         const accounts = Array.isArray(data.accounts) ? data.accounts : [];
         const selected = account ? accounts.find(a => String(a.id) === account) :
           accounts.length === 1 ? accounts[0] : null;
+        window.owletMiniDashboardPreferences = selected?.dashboard_preferences || {};
         const baby = selected?.dashboard_preferences?.baby_name;
-        if (typeof baby === "string" && baby.trim()) {
+        if (!sample && typeof baby === "string" && baby.trim()) {
           label.textContent = Array.from(baby.trim()).slice(0, 32).join("") + "’s Owlet";
         }
       }).catch(() => {});

@@ -9,7 +9,13 @@ from typing import Any
 import aiosqlite
 
 from app.models import OwletReading, raw_alert_mask_has, raw_flag_active
-from app.notifications import NotificationEvent, extract_notifications
+from app.notifications import (
+    BATTERY_THRESHOLD,
+    NotificationEvent,
+    battery_threshold_event,
+    extract_notifications,
+    valid_battery_percent,
+)
 from app.oxygen_challenges import challenge_analysis, parse_time, reading_in_any_period
 from app.quality import is_offline_reading
 
@@ -41,6 +47,8 @@ _SLIM_RAW_KEYS = (
     "alert_paused_status",
     "readings_flag",
     "monitoring_start_time",
+    "sample_data",
+    "sample_device",
 )
 
 # Properties whose values change reading-to-reading; everything else in the
@@ -1013,7 +1021,7 @@ class ReadingStore:
                 return None, None
             cursor = await db.execute(
                 """
-                SELECT recorded_at, severity, title
+                SELECT recorded_at, severity, title, id, event_type, message, read_at
                 FROM notifications WHERE account_id = ? AND device_serial = ?
                 ORDER BY recorded_at DESC, id DESC LIMIT 1
                 """,
@@ -1021,7 +1029,8 @@ class ReadingStore:
             )
             notice = await cursor.fetchone()
         return self._row_to_reading(row), (
-            {"recorded_at": notice[0], "severity": notice[1], "title": notice[2]} if notice else None
+            dict(zip(("recorded_at", "severity", "title", "id", "event_type", "message", "read_at"), notice))
+            if notice else None
         )
 
     async def get_readings(
@@ -1769,6 +1778,7 @@ class ReadingStore:
         *,
         account_id: int,
     ) -> None:
+        await self._insert_battery_threshold(db, reading, account_id)
         current_events = extract_notifications(reading)
         if not current_events:
             return
@@ -1777,6 +1787,44 @@ class ReadingStore:
         for event in current_events:
             if event.event_type not in previous_types:
                 await self._insert_notification_event(db, event, account_id=account_id)
+
+    async def _insert_battery_threshold(
+        self, db: aiosqlite.Connection, reading: OwletReading, account_id: int,
+    ) -> None:
+        battery = valid_battery_percent(reading)
+        now = datetime.now(timezone.utc)
+        stamp = reading.recorded_at
+        if (battery is None or battery > BATTERY_THRESHOLD or reading.charging
+                or stamp.tzinfo is None or not timedelta(0) <= now - stamp <= timedelta(minutes=2)):
+            return
+        # Reject out-of-order and backfilled values; notification is for a live crossing.
+        cursor = await db.execute(
+            """SELECT 1 FROM readings WHERE account_id = ? AND device_serial = ?
+               AND recorded_at > ? AND recorded_at <= ?
+               AND COALESCE(json_extract(raw_json, '$.source'), '') != ? LIMIT 1""",
+            (account_id, reading.device_serial, stamp.isoformat(), now.isoformat(), HISTORY_SOURCE),
+        )
+        if await cursor.fetchone() is not None:
+            return
+        # An unknown initial state is not a crossing. Skip invalid packets without
+        # rearming; a usable above-threshold observation rearms for this sock only.
+        cursor = await db.execute(
+            """SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                      movement, sleep_state, skin_temperature, raw_json, battery_minutes,
+                      movement_bucket, oxygen_10_av, signal_strength, charging
+               FROM readings WHERE account_id = ? AND device_serial = ?
+               AND recorded_at < ? AND recorded_at >= ? AND battery BETWEEN 0 AND 100
+               AND COALESCE(json_extract(raw_json, '$.source'), '') != ?
+               ORDER BY recorded_at DESC""",
+            (account_id, reading.device_serial, stamp.isoformat(),
+             (stamp - timedelta(minutes=15)).isoformat(), HISTORY_SOURCE),
+        )
+        async for row in cursor:
+            previous = valid_battery_percent(self._row_to_reading(row))
+            if previous is not None:
+                if previous > BATTERY_THRESHOLD:
+                    await self._insert_notification_event(db, battery_threshold_event(reading), account_id=account_id)
+                return
 
     async def _previous_reading(
         self,

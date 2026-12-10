@@ -42,13 +42,14 @@ pub fn query_pin(win: &WebviewWindow) -> Option<bool> {
 }
 
 pub fn report(win: &WebviewWindow, value: Option<bool>) {
-    // Only a boolean or null crosses the bridge. No COM errors or private state.
+    // Only a fixed compatibility category crosses the bridge, not OS data or COM errors.
+    let unavailable = if supported() { "explorer" } else { "unsupported" };
     let value = match value {
         Some(true) => "true",
         Some(false) => "false",
         None => "null",
     };
     let _ = win.eval(&format!(
-        "window.dispatchEvent(new CustomEvent('owlet-native-desktop-pin', {{detail: {value}}}));"
+        "window.dispatchEvent(Object.assign(new CustomEvent('owlet-native-desktop-pin', {{detail: {value}}}), {{unavailable: '{unavailable}'}}));"
     ));
 }

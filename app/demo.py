@@ -7,7 +7,7 @@ import random
 import re
 import socket
 from contextlib import asynccontextmanager, nullcontext, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -58,20 +58,48 @@ class SampleStream:
         rng = random.Random(18091)
         end = now.replace(second=0, microsecond=0) - timedelta(minutes=2)
         rows = []
-        for i in range(7 * 24 * 60):
-            t = end - timedelta(minutes=7 * 24 * 60 - i - 1)
-            night = t.hour >= 20 or t.hour < 7
-            # Three reproducible dips plus nighttime/daytime drift.
-            dip = (t.hour == 2 and 10 <= t.minute <= 12 and t.day % 2 == 0)
-            hr = round((114 if night else 134) + 4 * math.sin(i / 19) + rng.uniform(-2, 2), 1)
-            ox = round((88.5 if dip else 97.4) + rng.uniform(-.65, .65), 1)
-            move = 3.0 if night else 30.0
+        history_minutes = 14 * 24 * 60
+        schedules: dict[date, tuple[int, int, int, int]] = {}
+        first = end - timedelta(minutes=history_minutes - 1)
+        for i in range(history_minutes):
+            t = first + timedelta(minutes=i)
+            day = t.astimezone()
+            key = day.date()
+            if key not in schedules:
+                schedules[key] = (rng.randrange(395, 445), rng.randrange(1190, 1260),
+                                  rng.randrange(570, 635), rng.randrange(820, 890))
+            wake, bedtime, nap1, nap2 = schedules[key]
+            minute = day.hour * 60 + day.minute
+            if len(schedules) in (4, 10) and 710 <= minute < 748:
+                continue  # sock off: chart must show a real gap, not invented readings
+            night = minute >= bedtime or minute < wake
+            nap = nap1 <= minute < nap1 + 53 or nap2 <= minute < nap2 + 34
+            wakeup = night and len(schedules) % 4 == 0 and 107 <= minute < 126
+            asleep = (night or nap) and not wakeup
+            deep = asleep and (minute + day.day * 7) % 93 < (23 if night else 14)
+            dip = asleep and len(schedules) % 3 == 1 and 144 <= minute < 149
+            state = "15" if deep else "8" if asleep else "1"
+            hr = round((111 if deep else 119 if asleep else 139) + 4 * math.sin(i / 19) + rng.uniform(-2, 2), 1)
+            baseline = 96.8 + .14 * len(schedules) + (.4 if not asleep else 0)
+            ox = round((88.5 if dip else min(99.2, baseline)) + rng.uniform(-.65, .65), 1)
+            move = round(rng.uniform(.5, 5) if asleep else rng.uniform(12, 42), 1)
             rows.append(HistoryMinute(
-                t, hr, ox, move, "2" if night else "0",
+                t, hr, ox, move, state,
                 {"source": HISTORY_SOURCE, "sample_data": True,
                  "oxygen_min": ox, "oxygen_max": ox, "valid_samples": 12},
             ))
         await self.store.upsert_history_minutes(self.account_id, DEVICE, rows)
+        # Representative entries on their own sample account make trends such as
+        # feeding rhythms testable without collecting or copying anyone's data.
+        for offset in range(13, -1, -1):
+            day = (now - timedelta(days=offset)).astimezone()
+            for hour in (7, 11, 15, 19):
+                feed = day.replace(hour=hour, minute=rng.randrange(0, 26), second=0, microsecond=0)
+                if first <= feed <= end:
+                    await self.store.create_care_event(
+                        account_id=self.account_id, at=feed, kind="feed",
+                        method="bottle", amount_ml=rng.randint(65, 155), note="Synthetic feed",
+                    )
         await self.emit(now)
 
     async def emit(self, when: datetime | None = None, scenario: str | None = None) -> None:
@@ -95,7 +123,7 @@ class SampleStream:
                     "ox": 87.5 if phase == "drop" else round(97.5 + self.rng.uniform(-.6, .6), 1),
                     "bat": 8 if phase == "low-battery" else 78 - (t % 120) // 15,
                     "mv": 26 if active else 2,
-                    "ss": "0" if active else "2",
+                    "ss": "1" if active else "8",
                 }},
                 "sock_disconnected": phase == "disconnect",
                 "low_oxygen_alert": phase == "drop",

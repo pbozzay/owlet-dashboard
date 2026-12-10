@@ -35,6 +35,23 @@ def test_sample_uses_real_readers_but_does_not_accept_live_credentials(tmp_path:
         assert client.get("/api/accounts", headers={"host": "other.invalid"}).status_code == 403
 
 
+def test_rhythms_sample_has_two_weeks_of_meaningful_rollups(tmp_path: Path):
+    instance = create_sample_app(tmp_path / "rhythms.sqlite", ticking=False)
+    with TestClient(instance, base_url=DEMO_ORIGIN, client=LOCAL) as client:
+        for bucket, minimum in (("5m", 3900), ("30m", 640)):
+            response = client.get("/api/rollups", params={"bucket": bucket, "hours": 336})
+            assert response.status_code == 200
+            rows = response.json()["rollups"]
+            assert len(rows) >= minimum
+            assert sum(row["awake_seconds"] for row in rows) > 5 * 86400
+            assert sum(row["light_sleep_seconds"] for row in rows) > 3 * 86400
+            assert sum(row["deep_sleep_seconds"] for row in rows) > 86400
+            assert min(row["min_oxygen_saturation"] for row in rows
+                       if row["min_oxygen_saturation"] is not None) < 90
+        feed_events = client.get("/api/events", params={"hours": 336}).json()["events"]
+        assert len([event for event in feed_events if event["kind"] == "feed"]) >= 50
+
+
 def test_sample_scenarios_follow_real_normalizer_and_store(tmp_path: Path):
     def scenario(client, name):
         return client.post("/sample/scenario", data={"name": name},

@@ -78,7 +78,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.notice = datetime.now(timezone.utc)
             notice = self.server.notice
             items = [
-                {"id": 42, "event_type": "low_oxygen", "severity": "critical",
+                {"id": 42, "event_type": "battery_threshold_10" if self.server.use_button else "low_oxygen",
+                 "severity": "warning" if self.server.use_button else "critical",
                  "title": "Synthetic new alert", "message": "Runner only", "read_at": None,
                  "recorded_at": notice.isoformat()},
                 {"id": 41, "event_type": "low_oxygen", "severity": "critical",
@@ -173,7 +174,7 @@ def run(binary: Path, *, background: bool, use_button: bool = False):
             assert output.count("Windows toast delivered to the OS: tray notice") == 1, output
             assert output.count("Windows toast delivered to the OS: background dashboard alert") == 1, output
             assert json.loads(config.read_text(encoding="utf-8"))["informed"]
-            print(f"Tray default ({'Mini X' if use_button else 'WM_CLOSE'}): hidden window kept polling, first-close toast and one fresh alert reached Windows", flush=True)
+            print(f"Tray default ({'Mini X' if use_button else 'WM_CLOSE'}): hidden window kept polling, first-close toast and one fresh {'10% battery' if use_button else 'oxygen'} alert reached Windows", flush=True)
         except Exception:
             print(log(), file=sys.stderr)
             raise

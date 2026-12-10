@@ -113,7 +113,29 @@
     var now = Date.now();
     var status = failure || readingStatus(sample, now, interval);
     var live = status.startsWith("Updated ");
-    byId("miniStatus").textContent = status;
+    var dot = byId("miniStatus");
+    if (bundled) {
+      var ageMs = sample ? now - Date.parse(sample.recorded_at) : Infinity;
+      var ratio = ageMs / (interval * 1000);
+      var mix = function (a, b, f) { return Math.round(a + (b - a) * f); };
+      var color = "";
+      if (live && ratio <= 1.5) {
+        var f = Math.max(0, ratio / 1.5);
+        color = "rgb(" + mix(16, 148, f) + "," + mix(220, 163, f) + "," + mix(96, 184, f) + ")";
+      } else if (status === "Sock not reporting") {
+        color = "#f59e0b";
+      } else if (sample || failure) {
+        var g = Number.isFinite(ratio) ? Math.max(0, Math.min(1, (ratio - 1.5) / 2.5)) : 1;
+        color = "rgb(" + mix(148, 239, g) + "," + mix(163, 68, g) + "," + mix(184, 68, g) + ")";
+      }
+      dot.dataset.signal = live && ratio <= 1.5 ? "live" : "quiet";
+      dot.style.setProperty("--mini-signal", color);
+      dot.title = live ? "Live · " + status : status;
+      var accessible = live ? "Live reading" : status;
+      if (dot.textContent !== accessible) dot.textContent = accessible;
+    } else {
+      dot.textContent = status;
+    }
     byId("miniOxygen").textContent = live && sample.oxygen != null ? sample.oxygen + "%" : "—";
     byId("miniHeart").textContent = live && sample.heart_rate != null ? sample.heart_rate + " bpm" : "—";
     byId("miniBattery").textContent = live && sample.battery != null ? sample.battery + "%" : "—";
@@ -128,6 +150,20 @@
     if (bundled) {
       document.dispatchEvent(new CustomEvent("owlet-mini-sample", {detail: {live: live, reading: sample}}));
     }
+  }
+
+  function maybeBatteryToast(notice) {
+    var invoke = window.__TAURI__?.core?.invoke;
+    var age = Date.now() - Date.parse(notice?.recorded_at);
+    if (!bundled || document.hidden || location.origin === "http://localhost:8878" ||
+        notice?.event_type !== "battery_threshold_10" || notice.read_at || typeof invoke !== "function" ||
+        !Number.isFinite(age) || age < 0 || age > 120000 || !Number.isSafeInteger(notice.id)) return;
+    try {
+      var key = "owletLastToastId";
+      if (notice.id <= Number(localStorage.getItem(key) || 0)) return;
+      localStorage.setItem(key, String(notice.id));
+      Promise.resolve(invoke("show_native_toast", {title: notice.title, body: notice.message})).catch(function () {});
+    } catch (_) { /* no notification if the shared dedup state is unavailable */ }
   }
 
   async function refresh() {
@@ -156,6 +192,7 @@
       // With no explicit device, pin the first sample's sock for this visit.
       if (sample && sample.device && !scope.has("device")) scope.set("device", sample.device);
       alert = payload.latest_notification;
+      maybeBatteryToast(alert);
       interval = Number(payload.poll_interval_seconds) || 5;
       pollDelay = Math.min(15000, Math.max(5000, interval * 1000));
       failure = null;

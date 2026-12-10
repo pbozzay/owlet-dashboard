@@ -35,6 +35,7 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Owlet Dashboard</title>
 const phase = {stage};
 const legacy = {legacy};
 async function go() {{
+  if (phase === 'full') localStorage.setItem('owletTheme', 'light');
   const baseline = Number(sessionStorage.getItem('baseline') || 0);
   const stage = phase === 'full' && baseline ? 'restored' : phase;
   const restored = Number(sessionStorage.getItem('restoreCount') || 0);
@@ -54,6 +55,14 @@ async function go() {{
     const pin = document.querySelector('#miniPin');
     if (window.__OWLET_MINI_MODE__ && ok && control && dataOk && (stage !== 'mini' || drag)) {{
       if (stage === 'mini') {{
+        const status = document.querySelector('#miniStatus');
+        if (document.documentElement.dataset.theme !== 'light' ||
+            getComputedStyle(document.documentElement).colorScheme !== 'light') throw Error('Mini did not follow dashboard theme');
+        if (status?.dataset.signal !== 'live' || status?.textContent !== 'Live reading') throw Error('Mini live dot missing');
+        document.querySelector('[data-metric="oxygen"]').click();
+        if (!document.querySelector('#miniChart .mini-chart-line') ||
+            !document.querySelector('#miniChart .mini-chart-grid')) throw Error('Styled Mini chart missing');
+        document.querySelector('#miniPanel button').click();
         const pinDeadline = Date.now() + 4000;
         while (pin && !pin.hidden && !pin.hasAttribute('aria-pressed') && Date.now() < pinDeadline) {{
           await new Promise(resolve => setTimeout(resolve, 100));

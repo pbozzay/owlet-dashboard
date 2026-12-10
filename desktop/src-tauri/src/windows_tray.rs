@@ -442,7 +442,8 @@ async fn watch(win: WebviewWindow, page: Url, since_ms: i64, generation: u64) ->
 
 fn is_new_eligible(item: &serde_json::Value, seen: u64, since: i64, now: i64) -> bool {
     if item["id"].as_u64().is_none_or(|id| id <= seen) || !item["read_at"].is_null()
-        || !(item["severity"] == "critical" || item["event_type"] == "night_readiness")
+        || !(item["severity"] == "critical" || item["event_type"] == "night_readiness"
+            || item["event_type"] == "battery_threshold_10")
     {
         return false;
     }
