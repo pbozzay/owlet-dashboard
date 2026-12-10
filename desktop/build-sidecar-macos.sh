@@ -10,7 +10,7 @@ esac
 python -m PyInstaller --onefile --name owlet-server \
   --distpath desktop/dist --workpath desktop/build --specpath desktop \
   --paths . --collect-submodules uvicorn --collect-submodules app \
-  --collect-data tzdata --collect-data app \
+  --collect-data tzdata --add-data "app/static:app/static" \
   --hidden-import aiosqlite --noconfirm desktop/server_entry.py
 mkdir -p desktop/src-tauri/binaries
 install -m 755 desktop/dist/owlet-server "desktop/src-tauri/binaries/owlet-server-$target"

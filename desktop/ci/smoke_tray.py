@@ -233,6 +233,20 @@ def run_owned(binary: Path):
             with opener.open(Request(local + "/desktop/sample", data=b"",
                                      headers={"Origin": local}), timeout=15) as response:
                 assert response.url == demo + "/" and b"SAMPLE DATA" in response.read()
+            # A 200 for the HTML alone can still produce an unstyled dashboard.
+            expected_assets = Path(__file__).resolve().parents[2] / "app" / "static"
+            for origin in (local, demo):
+                for name, content_type in (
+                    ("theme.css", "text/css"), ("insights.js", "application/javascript"),
+                    ("mini.css", "text/css"), ("mini.js", "application/javascript"),
+                ):
+                    with opener.open(f"{origin}/{name}", timeout=5) as response:
+                        assert response.headers.get_content_type() == content_type, response.url
+                        assert response.read() == (expected_assets / name).read_bytes(), response.url
+            with opener.open(demo + "/api/widget", timeout=5) as response:
+                packet = json.load(response)
+                assert packet["updated_at"] and packet["heart_rate"], packet
+            print("Packaged live and sample dashboards served their CSS and JavaScript", flush=True)
             with opener.open(demo + "/api/accounts", timeout=5) as response:
                 assert json.load(response)["accounts"][0]["display_name"] == "Sample sock"
             with opener.open(local + "/api/accounts", timeout=5) as response:
