@@ -88,6 +88,13 @@ async function go() {{
           pin: pin && !pin.hidden ? {{disabled: pin.disabled, title: pin.title,
             pressed: pin.getAttribute('aria-pressed'), point: [pb.x + pb.width / 2, pb.y + pb.height / 2]}} : null}})
       }});
+      // The optional ARM/client run exercises the exact native bridge even if
+      // hosted mouse input never reaches this window. Normal package smoke
+      // still relies on a trusted physical-style mouse click.
+      if (stage === 'mini' && (response.status === 202 || response.status === 203)) {{
+        const action = response.status === 202 ? 'pin' : 'unpin';
+        window.chrome.webview.postMessage('owlet:desktop:' + action);
+      }}
       if (response.status === 204 && !finalRestore) {{
         if (stage === 'restored') sessionStorage.setItem('restoreCount', String(restored + 1));
         control.click();
@@ -172,9 +179,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         result = json.loads(self.rfile.read(n))
         ack = threading.Event()
-        ack.pause_fixture = False
+        ack.result_status = 204
         self.server.checkpoints.put((result, ack))
-        self.send_response((205 if ack.pause_fixture else 204) if ack.wait(45) else 504)
+        self.send_response(ack.result_status if ack.wait(45) else 504)
         self.end_headers()
 
 
@@ -328,16 +335,18 @@ def windows_pin_lifecycle(server, pid, hwnd, pin, ack, *, virtual_desktop):
         assert bool(style & 0x80) == (expected == "pinned"), hex(style)  # WS_EX_TOOLWINDOW
         return result, ready, frame[0]
 
-    click(hwnd, pin)
-    ack.pause_fixture = True
+    if not virtual_desktop:
+        click(hwnd, pin)
+    ack.result_status = 202 if virtual_desktop else 205
     ack.set()
     result, pinned_ack, pinned_hwnd = receive("pinned")
     assert pinned_hwnd != hwnd
     assert result["pin"]["pressed"] == "true"
     if virtual_desktop:
-        verify_virtual_scope(hwnd, pinned_hwnd, u32)
-    click(pinned_hwnd, result["pin"])
-    pinned_ack.pause_fixture = True
+        verify_virtual_scope(pinned_hwnd, u32)
+    else:
+        click(pinned_hwnd, result["pin"])
+    pinned_ack.result_status = 203 if virtual_desktop else 205
     pinned_ack.set()
     result, restored_ack, unpinned_hwnd = receive("unpinned")
     assert len({hwnd, pinned_hwnd, unpinned_hwnd}) == 3
@@ -346,8 +355,8 @@ def windows_pin_lifecycle(server, pid, hwnd, pin, ack, *, virtual_desktop):
     return restored_ack, unpinned_hwnd, result["drag"]
 
 
-def verify_virtual_scope(witness, pinned, u32):
-    """Use the original ordinary HWND as a desktop-membership witness.
+def verify_virtual_scope(pinned, u32):
+    """Use an independent ordinary visible HWND as a desktop-membership witness.
 
     Public IVirtualDesktopManager membership distinguishes a real Task View
     switch from a swallowed shortcut on a hosted CI runner. Never infer a
@@ -355,7 +364,17 @@ def verify_virtual_scope(witness, pinned, u32):
     """
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    import tkinter as tk
     import uuid
+
+    witness_window = tk.Tk()
+    witness_window.title("Owlet CI virtual desktop witness")
+    witness_window.geometry("160x70+32+32")
+    witness_window.update()
+    u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    u32.GetAncestor.restype = wintypes.HWND
+    witness = u32.GetAncestor(witness_window.winfo_id(), 2)  # GA_ROOT
+    assert witness, "could not create the ordinary virtual desktop witness"
 
     ole = ctypes.WinDLL("ole32")
     dwm = ctypes.WinDLL("dwmapi")
@@ -388,6 +407,7 @@ def verify_virtual_scope(witness, pinned, u32):
         def expect_membership(wanted):
             until = time.monotonic() + 5
             while time.monotonic() < until:
+                witness_window.update()
                 value = wintypes.BOOL()
                 assert is_current(ptr, witness, ctypes.byref(value)) >= 0
                 if bool(value.value) == wanted:
@@ -416,12 +436,14 @@ def verify_virtual_scope(witness, pinned, u32):
                     if release:
                         release(ptr)
                     ole.CoUninitialize()
+                    witness_window.destroy()
                     raise AssertionError("could not revisit the verified synthetic desktop to clean up")
             key(control, win, 0x73)  # close the verified synthetic desktop
             expect_membership(True)
         if release:
             release(ptr)
         ole.CoUninitialize()
+        witness_window.destroy()
 
 
 def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
@@ -472,7 +494,8 @@ def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
                             ack, movable, grip = windows_pin_lifecycle(
                                 server, app.pid, hwnd, pin, ack, virtual_desktop=virtual_desktop
                             )
-                            mini_position = windows_drag(movable, grip)
+                            mini_position = (windows_position(movable) if virtual_desktop
+                                             else windows_drag(movable, grip))
                         else:
                             assert_position(hwnd, mini_position)
                     else:
