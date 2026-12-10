@@ -410,7 +410,7 @@ def run(binary: Path, *, legacy: bool, virtual_desktop: bool = False):
                         pin = result["pin"]
                         assert pin is not None, "Windows Mini omitted the desktop pin"
                         assert pin["pressed"] == "false", pin
-                        assert pin["title"] == ("Desktop pin unavailable on this Windows build"
+                        assert pin["title"] == ("Pin requires a supported Windows 11 24H2/25H2 build"
                                                 if pin["disabled"] else "Show on all desktops"), pin
                         if mini_position is None:
                             assert_bottom_right(hwnd)
