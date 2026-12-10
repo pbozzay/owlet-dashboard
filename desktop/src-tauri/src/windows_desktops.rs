@@ -4,11 +4,12 @@
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri::webview::PageLoadEvent;
-use windows::Win32::Foundation::{GetLastError, SetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, LPARAM, LRESULT, WIN32_ERROR, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::{install_windows_mini_drag, log_line, mini_initialization,
@@ -41,11 +42,33 @@ pub fn report(win: &WebviewWindow, pinned: bool, failed: bool) {
     ));
 }
 
+// Tao reapplies its extended styles on show/hide and other flag changes.
+// Keep the tool bit in those same native style transactions, before Explorer
+// sees the window. In particular, never show an ordinary HWND first and then
+// try to repair its desktop membership after Explorer has seen it.
+unsafe extern "system" fn keep_tool_style(
+    hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        unsafe { let _ = RemoveWindowSubclass(hwnd, Some(keep_tool_style), id); }
+    }
+    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
+        if let Some(style) = unsafe { (lparam.0 as *mut STYLESTRUCT).as_mut() } {
+            style.styleNew = (style.styleNew & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0;
+        }
+    }
+    result
+}
+
 fn apply_style(win: &WebviewWindow, pinned: bool) -> Result<(), String> {
     let hwnd = win.hwnd().map_err(|e| e.to_string())?;
     let tool = WS_EX_TOOLWINDOW.0 as isize;
     let app = WS_EX_APPWINDOW.0 as isize;
     unsafe {
+        if pinned && !SetWindowSubclass(hwnd, Some(keep_tool_style), 1, 0).as_bool() {
+            return Err("could not install the Mini tool-window style guard".into());
+        }
         let before = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let style = if pinned { (before & !app) | tool } else { (before & !tool) | app };
         SetLastError(WIN32_ERROR(0));
@@ -161,6 +184,9 @@ fn finish_replace(
     let size = old.inner_size().map_err(|e| e.to_string())?;
     let had_focus = old.is_focused().unwrap_or(false);
     let state = old.state::<DesktopMini>();
+    if next.url().is_ok_and(|page| matches!(page.scheme(), "https" | "http") && !is_mini(&page)) {
+        return Err("the Mini page redirected before the new window was ready".into());
+    }
     next.hide_menu().map_err(|e| e.to_string())?;
     apply_style(next, pinned)?;
     next.set_position(position).map_err(|e| e.to_string())?;
