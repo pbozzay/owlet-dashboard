@@ -120,4 +120,4 @@ Region options: `world` (typical US/global account) or `europe` (EU account).
 ## Roadmap
 
 - Configurable retention and downsampling, and reusable daily sleep rollups.
-- CSV API endpoint and optional Prometheus/Grafana metrics.
+- Optional Prometheus/Grafana metrics.

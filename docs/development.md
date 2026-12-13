@@ -14,6 +14,11 @@ Open:
 - Health: <http://127.0.0.1:8888/api/health>
 - All readings JSON (session required): <http://127.0.0.1:8888/api/readings>
 - Recent readings JSON: <http://127.0.0.1:8888/api/readings?hours=24>
+- Readings as CSV (session required), oldest first and streamed, so it also works
+  for a long history: <http://127.0.0.1:8888/api/export/readings.csv>. Everything
+  by default; narrow it with `?hours=24`, with `?start=2026-07-01T00:00:00Z&end=2026-07-02T00:00:00Z`
+  (ISO 8601, start inclusive, end exclusive), and with `device=` / `account=`.
+  Same columns and values as the Data page's CSV button.
 - Summary JSON: <http://127.0.0.1:8888/api/summary>
 
 Dashboard features:

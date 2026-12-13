@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import secrets
@@ -13,7 +15,14 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Path, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 
 from app import auth_pages
 from app.analytics import (
@@ -121,6 +130,44 @@ def _reading_response(row, *, include_raw: bool = False) -> dict[str, object]:
         payload["movement_bucket"] = 0
         payload["oxygen_10_av"] = 0
     return payload
+
+
+# Same columns, in the same order, as the Data page's own "CSV" button.
+EXPORT_COLUMNS = (
+    "recorded_at",
+    "device_serial",
+    "heart_rate",
+    "oxygen_saturation",
+    "movement",
+    "sleep_state",
+    "battery",
+    "skin_temperature",
+)
+
+
+def _export_time(value: str | None, name: str) -> datetime | None:
+    """An ISO 8601 query value as a UTC datetime; no offset means UTC. Stored
+    timestamps are UTC text, so the bound has to be UTC to compare correctly."""
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} must be an ISO 8601 timestamp") from None
+    return moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _csv_cell(value: object) -> object:
+    # 97.0 -> 97, as the browser's own CSV writes it; missing values stay empty.
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return "" if value is None else value
+
+
+def _csv_lines(rows: list[list[object]]) -> str:
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\n").writerows(rows)
+    return buffer.getvalue()
 
 
 def create_app(
@@ -755,6 +802,42 @@ def create_app(
             else await store.get_analysis_readings(hours=hours, limit=limit, device_serial=device, account_ids=ids)
         )
         return [_reading_response(row, include_raw=include_raw) for row in rows]
+
+    @app.get("/api/export/readings.csv")
+    async def export_readings_csv(
+        hours: int | None = Query(default=None, ge=1, le=24 * 365),
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+        user: dict = Depends(require_user),
+    ) -> StreamingResponse:
+        """Download readings as CSV, oldest first: everything by default, the
+        last `hours` (counted back from the newest reading, like /api/readings),
+        or an explicit start/end range. Streamed, so a long history neither sits
+        in server memory nor has to load into the browser first."""
+        ids = await _scope(user, account)
+        since, until = _export_time(start, "start"), _export_time(end, "end")
+        if hours is not None and (since or until):
+            raise HTTPException(status_code=400, detail="Use either hours or start/end, not both")
+
+        async def body():
+            yield _csv_lines([list(EXPORT_COLUMNS)])
+            async for batch in store.iter_analysis_readings(
+                account_ids=ids, hours=hours, start=since, end=until, device_serial=device
+            ):
+                rows = (_reading_response(reading) for reading in batch)
+                yield _csv_lines([[_csv_cell(row[column]) for column in EXPORT_COLUMNS] for row in rows])
+
+        filename = f"owlet-readings-{datetime.now(timezone.utc):%Y-%m-%d}.csv"
+        return StreamingResponse(
+            body(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/share/{token}/api/readings")
     async def shared_readings(
