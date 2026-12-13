@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 from app.config import account_timezone
 from app.models import OwletReading
-from app.owlet_client import OwletClient
+from app.owlet_client import OwletClient, OwletPaused
 from app.owlet_profiles import sync_profiles
 from app.owlet_history import HistoryBackfill
 from app.quality import is_offline_reading
@@ -131,6 +131,11 @@ class Poller:
                 )
             except asyncio.CancelledError:
                 raise
+            except OwletPaused as paused:
+                # Already logged once when the pause began; stay quiet until it ends.
+                logger.debug("Owlet poll skipped: %s", paused)
+            except TimeoutError:
+                logger.warning("Owlet did not answer in time; will retry")
             except Exception:
                 logger.exception("Owlet poll failed; will retry")
             try:
