@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from app.config import account_timezone
 from app.models import OwletReading
+from app.notifications import NotificationEvent
 from app.owlet_client import OwletClient
 from app.owlet_profiles import sync_profiles
 from app.owlet_history import HistoryBackfill
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 ReadOnce = Callable[[], Awaitable[OwletReading]]
 TokenSnapshot = Callable[[], dict[str, Any]]
+# (account_id, alert events that just started) -> None; must not block.
+EventSink = Callable[[int | None, list[Any]], None]
 
 
 class HistoryJob(Protocol):
@@ -68,7 +71,9 @@ class Poller:
         history_interval_seconds: float = 24 * 3600,
         history_initial_delay_seconds: float = 60,
         history_retry_seconds: float = 3600,
+        event_sink: EventSink | None = None,
     ):
+        self.event_sink = event_sink
         self.store = store
         self.read_once = read_once
         self.interval_seconds = interval_seconds
@@ -115,7 +120,8 @@ class Poller:
         while not self._stop.is_set():
             try:
                 reading = await self.read_once()
-                await self.store.insert_reading(reading, account_id=self.account_id)
+                started = await self.store.insert_reading(reading, account_id=self.account_id)
+                self._announce(started)
                 await self._check_custom_alert(reading)
                 await self._persist_tokens()
                 logger.info(
@@ -137,6 +143,16 @@ class Poller:
             except Exception:
                 logger.exception("Readiness report failed; will retry")
             await asyncio.sleep(self.interval_seconds)
+
+    def _announce(self, events: Any) -> None:
+        """Offer just-stored alert events to the sink (Web Push). The sink only
+        queues; whatever it does, a failure here must not cost a poll cycle."""
+        if not events or self.event_sink is None:
+            return
+        try:
+            self.event_sink(self.account_id, events)
+        except Exception:
+            logger.exception("event sink failed")
 
     async def restart_history(self, enabled: bool) -> None:
         if self._history_task is not None:
@@ -188,17 +204,29 @@ class Poller:
         if not crossed or rate_limited:
             return
         self._last_alert_at = asyncio.get_event_loop().time()
+        title, message = f"O2 dipped to {value:.0f}%", f"Below your {int(threshold)}% alert level."
         await self.store.insert_custom_notification(
             account_id=self.account_id,
             device_serial=reading.device_serial,
             recorded_at=reading.recorded_at,
             event_type="custom_low_oxygen",
             severity="critical",
-            title=f"O2 dipped to {value:.0f}%",
-            message=f"Below your {int(threshold)}% alert level.",
+            title=title,
+            message=message,
             heart_rate=reading.heart_rate,
             oxygen_saturation=value,
         )
+        # Same moment the row is written: offer it to Web Push (opted-in devices only).
+        self._announce([
+            NotificationEvent(
+                device_serial=reading.device_serial,
+                recorded_at=reading.recorded_at.isoformat(),
+                event_type="custom_low_oxygen",
+                severity="critical",
+                title=title,
+                message=message,
+            )
+        ])
 
     async def _maybe_send_readiness(self) -> None:
         """Evening prep report: at the user's chosen local time, summarize the
@@ -348,6 +376,7 @@ async def create_account_poller(
     password: str | None = None,
     history_days: int = 0,
     history_interval_seconds: float = 24 * 3600,
+    event_sink: EventSink | None = None,
 ) -> tuple[Poller, OwletClient]:
     client = OwletClient(
         email=account.get("email") or None,
@@ -375,6 +404,7 @@ async def create_account_poller(
         token_snapshot=lambda: client.tokens,
         history=history_for_client(store, int(account["id"]), client.region, client, history_days),
         history_interval_seconds=history_interval_seconds,
+        event_sink=event_sink,
     )
     return poller, client
 
@@ -389,6 +419,7 @@ async def create_owlet_poller(
     *,
     history_days: int = 0,
     history_interval_seconds: float = 24 * 3600,
+    event_sink: EventSink | None = None,
 ) -> tuple[Poller, OwletClient]:
     account = {
         "id": account_id,
@@ -405,4 +436,5 @@ async def create_owlet_poller(
         password=password,
         history_days=history_days,
         history_interval_seconds=history_interval_seconds,
+        event_sink=event_sink,
     )

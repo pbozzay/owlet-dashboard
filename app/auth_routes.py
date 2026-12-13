@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
@@ -7,6 +9,7 @@ from app import auth_pages
 from app.security import hash_password, hash_token, new_token, verify_password
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "owlet_session"
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
@@ -118,6 +121,14 @@ async def logout(request: Request):
     raw = request.cookies.get(SESSION_COOKIE)
     if raw:
         await _auth(request).delete_session(hash_token(raw))
+        # A signed-out device stops getting pushes. Best effort: nothing about
+        # notifications may ever keep someone from signing out.
+        push = getattr(request.app.state, "push", None)
+        if push is not None:
+            try:
+                await push.store.delete_for_session(hash_token(raw))
+            except Exception:
+                logger.exception("could not clear push subscriptions on sign-out")
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response

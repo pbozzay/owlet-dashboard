@@ -624,6 +624,193 @@ SHELL_JS = """<script>
     }
   }
   updateNotifHint();
+  // Web Push (opt-in on the server). Permission is only ever requested from the
+  // button tap, which iOS requires anyway. State lives in the browser's own
+  // PushManager; the server just mirrors it.
+  (function setUpPush() {
+    var row = byId('pushRow'), hint = byId('pushHint');
+    var toggle = byId('pushToggle'), test = byId('pushTest');
+    var oxygenRow = byId('pushOxygenRow'), oxygenHint = byId('pushOxygenHint'), oxygenToggle = byId('pushOxygenToggle');
+    if (!row || !toggle || !test || !oxygenRow || !oxygenToggle || tauriInvoke()) return;
+    var publicKey = null, oxygenOn = false;
+    var OXYGEN_CAVEAT = ' A push can be late or never arrive (no signal, a Focus mode), so it does not replace the Owlet app or the Base Station alarm.';
+    function say(text) { if (hint) hint.textContent = text; }
+    function keyBytes(base64url) {
+      var pad = '='.repeat((4 - (base64url.length % 4)) % 4);
+      var raw = atob((base64url + pad).replace(/-/g, '+').replace(/_/g, '/'));
+      var out = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+    function post(path, body) {
+      return fetch(path, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      }).then(function (r) {
+        if (r.ok) return r.json();
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          var error = new Error(data.detail || 'Request failed');
+          error.status = r.status;
+          throw error;
+        });
+      });
+    }
+    function registration() {
+      return navigator.serviceWorker.register('/sw.js').then(function () { return navigator.serviceWorker.ready; });
+    }
+    function current() {
+      return registration().then(function (reg) { return reg.pushManager.getSubscription(); });
+    }
+    // Oxygen alerts are a separate choice for each device, off until turned on.
+    function showOxygen(enabled) {
+      oxygenOn = !!enabled;
+      oxygenToggle.textContent = oxygenOn ? 'Turn off' : 'Turn on';
+      oxygenToggle.classList.toggle('active', oxygenOn);
+      oxygenToggle.setAttribute('aria-pressed', oxygenOn ? 'true' : 'false');
+      if (oxygenHint) oxygenHint.textContent = (oxygenOn
+        ? 'On for this device: Owlet low-oxygen alerts and your Low-O₂ alert level.'
+        : 'Off. Turn on to also get Owlet low-oxygen alerts and your Low-O₂ alert level as a push here.')
+        + OXYGEN_CAVEAT;
+    }
+    function show(subscribed) {
+      toggle.textContent = subscribed ? 'Turn off' : 'Turn on';
+      toggle.classList.toggle('active', !!subscribed);
+      test.hidden = !subscribed;
+      oxygenRow.hidden = !subscribed;
+      if (!subscribed) showOxygen(false);
+      say(subscribed
+        ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
+        : 'Get device alerts such as low sock battery even when the dashboard is closed.');
+    }
+    function supported() {
+      return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    }
+    // The server no longer has this device (the push service retired the
+    // subscription, or it was removed elsewhere). Drop the browser copy too,
+    // so the row never claims to be on when nothing would arrive.
+    function forgetIfGone(error) {
+      if (!error || (error.status !== 404 && error.status !== 410)) return Promise.resolve(false);
+      return current().then(function (sub) { return sub ? sub.unsubscribe() : null; })
+        .catch(function () {})
+        .then(function () {
+          show(null);
+          say('This device is no longer subscribed. Turn it on again to keep getting alerts.');
+          return true;
+        });
+    }
+    // Signing out may hand this browser to someone else, so stop this device's
+    // pushes first (server while the session is still valid, then the browser).
+    // Bounded: sign-out goes ahead after 2.5 s whatever happens.
+    Array.prototype.forEach.call(document.querySelectorAll('form.pp-signout'), function (form) {
+      form.addEventListener('submit', function (event) {
+        if (form.getAttribute('data-push-cleared') || !supported()) return;
+        event.preventDefault();
+        var done = false;
+        function finish() {
+          if (done) return;
+          done = true;
+          form.setAttribute('data-push-cleared', '1');
+          form.submit();
+        }
+        setTimeout(finish, 2500);
+        // Only look at an existing registration: signing out must not install
+        // a service worker just to find there is nothing to remove.
+        navigator.serviceWorker.getRegistration().then(function (reg) {
+          return reg ? reg.pushManager.getSubscription() : null;
+        }).then(function (sub) {
+          if (!sub) return null;
+          return post('/api/push/unsubscribe', { endpoint: sub.endpoint })
+            .catch(function () {})
+            .then(function () { return sub.unsubscribe(); });
+        }).catch(function () {}).then(finish);
+      });
+    });
+    fetch('/api/push/config', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : { enabled: false }; })
+      .then(function (config) {
+        if (!config.enabled || !config.public_key) return;
+        publicKey = config.public_key;
+        row.hidden = false;
+        if (!supported()) {
+          toggle.disabled = true;
+          var ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
+          say(ios
+            ? 'On iPhone and iPad, first add this dashboard to your Home Screen (Share, then Add to Home Screen) and open it from there.'
+            : 'This browser does not support push notifications.');
+          return;
+        }
+        if (Notification.permission === 'denied') {
+          toggle.disabled = true;
+          say('Notifications are blocked for this site. Allow them in your browser or system settings, then reload.');
+          return;
+        }
+        // Re-send an existing subscription so the server copy can't drift.
+        current().then(function (sub) {
+          show(sub);
+          if (sub) post('/api/push/subscribe', sub.toJSON()).then(function (saved) {
+            showOxygen(saved.oxygen_alerts);
+          }).catch(function () {});
+        }).catch(function () { show(null); });
+      }).catch(function () {});
+    toggle.addEventListener('click', function () {
+      toggle.disabled = true;
+      current().then(function (sub) {
+        if (sub) {
+          var endpoint = sub.endpoint;
+          return sub.unsubscribe().then(function () {
+            return post('/api/push/unsubscribe', { endpoint: endpoint });
+          }).then(function () { show(null); });
+        }
+        return Notification.requestPermission().then(function (permission) {
+          if (permission !== 'granted') {
+            say('Permission was not granted, so nothing was turned on.');
+            return null;
+          }
+          return registration().then(function (reg) {
+            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+          }).then(function (created) {
+            return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
+              show(created);
+              showOxygen(saved.oxygen_alerts);
+            }, function (error) {
+              // Don't leave a browser subscription the server refused.
+              return created.unsubscribe().then(function () { throw error; });
+            });
+          });
+        });
+      }).catch(function (error) {
+        say('Could not change push notifications: ' + (error && error.message ? error.message : 'unknown error'));
+      }).then(function () { toggle.disabled = Notification.permission === 'denied'; });
+    });
+    test.addEventListener('click', function () {
+      test.disabled = true;
+      current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        return post('/api/push/test', { endpoint: sub.endpoint }).then(function () {
+          say('Test sent. It should arrive within a few seconds, even with the dashboard closed.');
+        });
+      }).catch(function (error) {
+        return forgetIfGone(error).then(function (gone) {
+          if (!gone) say('Test failed: ' + (error && error.message ? error.message : 'unknown error'));
+        });
+      }).then(function () { test.disabled = false; });
+    });
+    oxygenToggle.addEventListener('click', function () {
+      oxygenToggle.disabled = true;
+      var wanted = !oxygenOn;
+      current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        return post('/api/push/oxygen-alerts', { endpoint: sub.endpoint, enabled: wanted }).then(function (saved) {
+          showOxygen(saved.oxygen_alerts);
+        });
+      }).catch(function (error) {
+        return forgetIfGone(error).then(function (gone) {
+          if (!gone && oxygenHint) oxygenHint.textContent = 'Could not change oxygen alerts: '
+            + (error && error.message ? error.message : 'unknown error');
+        });
+      }).then(function () { oxygenToggle.disabled = false; });
+    });
+  })();
   // Two colour tiers. Rather than rejecting an inverted pair we nudge the red
   // bound below the amber one — the user sees what was saved and moves on.
   function saveO2Tiers() {
@@ -1619,6 +1806,23 @@ def render_shell(
                 <option value="88">Below 88%</option>
                 <option value="86">Below 86%</option>
               </select>
+            </div>
+            <div class="set-row" id="pushRow" hidden>
+              <div class="set-lab"><b>Push notifications on this device</b><small id="pushHint">Get
+                device alerts such as low sock battery even when the dashboard is closed.</small></div>
+              <div class="pp-seg" role="group" aria-label="Push notifications">
+                <button type="button" id="pushToggle">Turn on</button>
+                <button type="button" id="pushTest" hidden>Send test</button>
+              </div>
+            </div>
+            <div class="set-row" id="pushOxygenRow" hidden>
+              <div class="set-lab"><b>Low-oxygen alerts on this device</b><small id="pushOxygenHint">Off.
+                Turn on to also get Owlet low-oxygen alerts and your Low-O₂ alert level as a push
+                here. A push can be late or never arrive (no signal, a Focus mode), so it does not
+                replace the Owlet app or the Base Station alarm.</small></div>
+              <div class="pp-seg" role="group" aria-label="Low-oxygen push alerts">
+                <button type="button" id="pushOxygenToggle" aria-pressed="false">Turn on</button>
+              </div>
             </div>
             <div class="set-row">
               <div class="set-lab"><b>Oxygen colour thresholds</b><small id="o2TierHint">Where an oxygen

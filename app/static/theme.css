@@ -250,6 +250,8 @@ body.themed * { box-sizing: border-box; }
   align-items: center; padding: 13px 0; border-bottom: 1px solid
   color-mix(in srgb, var(--surface-line) 60%, transparent); }
 .set-row:last-of-type { border-bottom: 0; }
+/* display:grid / flex children would otherwise defeat the [hidden] attribute */
+.set-row[hidden], .pp-seg button[hidden] { display: none; }
 /* the two oxygen colour bounds, each with a swatch of the colour it controls */
 .set-tiers { display: flex; flex-direction: column; gap: 8px; }
 .set-tiers label { display: flex; align-items: center; gap: 8px; font-size: 12.5px;

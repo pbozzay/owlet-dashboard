@@ -714,7 +714,9 @@ class ReadingStore:
             )
             await db.commit()
 
-    async def insert_reading(self, reading: OwletReading, account_id: int) -> None:
+    async def insert_reading(self, reading: OwletReading, account_id: int) -> list[NotificationEvent]:
+        """Store a live reading. Returns the alert events that began with it
+        (already committed), so callers can react without re-reading the table."""
         await self.init()
         if not account_id:
             raise ValueError("account_id is required")
@@ -765,9 +767,10 @@ class ReadingStore:
                     1 if reading.charging else 0,
                 ),
             )
-            await self._insert_notification_rows(db, reading, account_id=account_id)
+            started = await self._insert_notification_rows(db, reading, account_id=account_id)
             await db.commit()
         await self._maybe_update_device_snapshot(reading, account_id)
+        return started
 
     async def _maybe_update_device_snapshot(self, reading: OwletReading, account_id: int) -> None:
         """Keep one full copy of the device payload per sock, re-written only
@@ -1730,15 +1733,41 @@ class ReadingStore:
         reading: OwletReading,
         *,
         account_id: int,
-    ) -> None:
+    ) -> list[NotificationEvent]:
         current_events = extract_notifications(reading)
         if not current_events:
-            return
+            return []
         previous = await self._previous_reading(db, reading, account_id=account_id)
         previous_types = {event.event_type for event in extract_notifications(previous)} if previous else set()
-        for event in current_events:
-            if event.event_type not in previous_types:
-                await self._insert_notification_event(db, event, account_id=account_id)
+        started = [event for event in current_events if event.event_type not in previous_types]
+        for event in started:
+            await self._insert_notification_event(db, event, account_id=account_id)
+        return started
+
+    async def alert_still_active(self, account_id: int, device_serial: str, event_type: str) -> bool:
+        """Whether the newest stored reading for this sock still carries the
+        alert. A sock on its charger is expected to be quiet, so that never counts."""
+        await self.init()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                       movement, sleep_state, skin_temperature, raw_json,
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                FROM readings
+                WHERE account_id = ? AND device_serial = ?
+                ORDER BY recorded_at DESC
+                LIMIT 1
+                """,
+                (account_id, device_serial),
+            )
+            row = await cursor.fetchone()
+        if not row:
+            return False
+        latest = self._row_to_reading(row)
+        if latest.charging:
+            return False
+        return any(event.event_type == event_type for event in extract_notifications(latest))
 
     async def _previous_reading(
         self,
