@@ -169,6 +169,23 @@ NIGHT_SCRIPTS = """<script>
         minO2, minO2At, coveredSec: (o2n + 0) * BUCKET_SEC };
     }
 
+    function measurementQuality(buckets) {
+      // How much of the time the sock was in use actually produced readings.
+      // This describes the measurement, not the baby: a loose sock or a sock
+      // out of range of the Base Station leaves gaps here.
+      const times = buckets.filter(row => row.avg_oxygen_saturation != null)
+        .map(row => new Date(row.bucket_start).getTime()).sort((a, b) => a - b);
+      if (!times.length) return null;
+      const step = BUCKET_SEC * 1000;
+      const slots = Math.round((times[times.length - 1] - times[0]) / step) + 1;
+      let gaps = 0, longestGapSec = 0;
+      for (let i = 1; i < times.length; i++) {
+        const missing = Math.round((times[i] - times[i - 1]) / step) - 1;
+        if (missing > 0) { gaps++; longestGapSec = Math.max(longestGapSec, missing * BUCKET_SEC); }
+      }
+      return { percent: Math.round(times.length / slots * 100), gaps, longestGapSec };
+    }
+
     function dipEvents(buckets) {
       // A "dip" groups adjacent 5m buckets whose floor fell under the warning
       // tier — but the
@@ -247,7 +264,16 @@ NIGHT_SCRIPTS = """<script>
         </div></div>`;
     }
 
-    function renderStats(stats, dips) {
+    function renderQuality(quality) {
+      if (!quality) return '';
+      const detail = quality.gaps
+        ? `${quality.gaps} gap${quality.gaps === 1 ? '' : 's'} · longest ${fmtDur(quality.longestGapSec)}`
+        : 'no gaps';
+      return `<div class="stat card" title="Share of the time between the first and last reading that has readings. Gaps usually mean the sock was off, loose, or out of range of the Base Station."><b>${quality.percent}%</b><span>of the night measured</span>
+          <span class="sub">${detail}</span></div>`;
+    }
+
+    function renderStats(stats, dips, quality) {
       const minO2Text = stats.minO2 != null
         ? `<b>${Math.round(stats.minO2)}%</b><span>lowest O₂</span><span class="sub">${stats.minO2At ? 'at ' + fmtClock(stats.minO2At) : ''}</span>` : `<b>—</b><span>lowest O₂</span>`;
       return `<div class="stats">
@@ -257,6 +283,7 @@ NIGHT_SCRIPTS = """<script>
         <div class="stat card ${stats.minO2 != null && stats.minO2 < O2.critical ? 'alert' : stats.minO2 != null && stats.minO2 < O2.warn ? 'warnish' : ''}">${minO2Text}</div>
         <div class="stat card"><b>${stats.avgHr != null ? Math.round(stats.avgHr) : '—'}</b><span>avg heart rate (bpm)</span></div>
         <div class="stat card ${dips.length ? 'alert' : 'calm'}"><b>${dips.length}</b><span>O₂ dips below ${O2.warn}%</span></div>
+        ${renderQuality(quality)}
       </div>`;
     }
 
@@ -354,7 +381,7 @@ NIGHT_SCRIPTS = """<script>
           Readings appear once the sock has been worn overnight.</div>` + renderWeek();
         return;
       }
-      el('content').innerHTML = renderStats(stats, dips) + renderTimeline(win, buckets)
+      el('content').innerHTML = renderStats(stats, dips, measurementQuality(buckets)) + renderTimeline(win, buckets)
         + renderEvents(dips) + renderWeek();
     }
 
