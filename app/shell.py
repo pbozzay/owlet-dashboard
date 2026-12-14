@@ -7,6 +7,12 @@ and the freshness dot behave identically across the app.
 from __future__ import annotations
 
 import html
+from hashlib import sha256
+from pathlib import Path
+
+# Pair the rendered shell with the matching stylesheet even when a browser,
+# proxy, or older service worker still has the previous URL cached.
+THEME_VERSION = sha256((Path(__file__).parent / "static" / "theme.css").read_bytes()).hexdigest()[:12]
 
 TABS = [
     ("now", "Today", "/", "•"),
@@ -707,7 +713,7 @@ SHELL_JS = """<script>
       toggle.classList.toggle('active', !!subscribed);
       test.hidden = !subscribed;
       guideOn = !!subscribed;
-      if (guideAction) guideAction.textContent = guideOn ? 'Send test' : 'Enable notifications';
+      if (guideAction) guideAction.textContent = guideOn ? 'Send test' : 'Enable alerts';
       if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
       say(subscribed
         ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
@@ -1740,7 +1746,7 @@ def render_shell(
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   {THEME_RESOLVER}
-  <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/theme.css?v={THEME_VERSION}" />
   {head}
 </head>
 <body class="themed">
@@ -1836,7 +1842,7 @@ def render_shell(
       aria-describedby="installOfferHint">
       <h2 id="installOfferTitle">Install Owlet to get notifications</h2>
       <p id="installOfferHint"></p>
-      <p>Open Owlet from your Home Screen, sign in, then tap <b>Enable notifications</b>
+      <p>Open Owlet from your Home Screen, sign in, then tap <b>Enable alerts</b>
         if your server supports them.</p>
       <div class="pp-seg">
         <button type="button" id="installOfferButton" hidden>Install web app</button>
@@ -1852,11 +1858,11 @@ def render_shell(
       </span>
       <div class="set-lab push-guide-copy">
         <b id="pushGuideTitle">Get Owlet alerts on this device</b>
-        <small id="pushGuideHint" aria-live="polite">Get alerts like low sock battery even when
-          the dashboard is closed. You can turn them off anytime in Settings.</small>
+        <small id="pushGuideHint" aria-live="polite">Get battery and base station alerts even when
+          the dashboard is closed.</small>
       </div>
-      <div class="pp-seg">
-        <button class="push-guide-action" type="button" id="pushGuideAction">Enable notifications</button>
+      <div class="push-guide-actions">
+        <button class="push-guide-action" type="button" id="pushGuideAction">Enable alerts</button>
         <button type="button" id="pushGuideSkip">Not now</button>
       </div>
     </section>

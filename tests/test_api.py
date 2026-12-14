@@ -586,6 +586,8 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert 'rel="icon" type="image/png" sizes="32x32" href="/icon-32.png"' in response.text
     assert 'rel="apple-touch-icon" sizes="180x180" href="/icon-180.png"' in response.text
     assert "serviceWorker" in response.text
+    from app.shell import THEME_VERSION
+    assert f'/theme.css?v={THEME_VERSION}' in response.text
     assert "offlineBands" in response.text
     assert "rgba(100, 116, 139, 0.14)" in response.text
     assert "Device offline / sock off" in response.text
