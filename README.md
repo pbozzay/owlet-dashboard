@@ -119,7 +119,7 @@ Region options: `world` (typical US/global account) or `europe` (EU account).
 
 ## Contributors and inspiration
 
-- [claroscuro24](https://github.com/claroscuro24) built Web Push and fixed the reconnect edge case ([#19](https://github.com/pbozzay/owlet-dashboard/pull/19)).
+- [claroscuro24](https://github.com/claroscuro24) built Web Push and fixed the reconnect edge case ([#19](https://github.com/pbozzay/owlet-dashboard/pull/19)). Also authored and helped test the collector retry, Tonight coverage, and full-history CSV changes ([#22](https://github.com/pbozzay/owlet-dashboard/pull/22), [#23](https://github.com/pbozzay/owlet-dashboard/pull/23), [#24](https://github.com/pbozzay/owlet-dashboard/pull/24)).
 - [CosminNechifor](https://github.com/CosminNechifor) added Owlet history backfill ([#1](https://github.com/pbozzay/owlet-dashboard/pull/1)).
 - [albertominetti](https://github.com/albertominetti) contributed Rhythms resolution controls, history lookback and timezone fixes, and the rollup precompute idea ([#2](https://github.com/pbozzay/owlet-dashboard/pull/2), [#13](https://github.com/pbozzay/owlet-dashboard/pull/13), [#15](https://github.com/pbozzay/owlet-dashboard/pull/15)).
 - [tthom289](https://github.com/tthom289) added the baby pronouns setting ([#4](https://github.com/pbozzay/owlet-dashboard/pull/4)).
