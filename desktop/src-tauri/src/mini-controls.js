@@ -45,30 +45,27 @@ function installOwletMiniControls(windows) {
   }
   const windowMs = 15 * 60 * 1000;
   function apply() {
-    const range = ranges();
     const oxygen = current?.oxygen;
-    const oxygenSeverity = Number.isFinite(oxygen)
-      ? oxygen < range.critical ? "critical" : oxygen < range.warn ? "warning" : ""
-      : "";
+    const flags = fields.filter(([key, , field, , compare]) => current &&
+      Number.isFinite(current[field]) && Number.isFinite(prefs.thresholds[key]) &&
+      compare(current[field], prefs.thresholds[key]));
+    // The hue reflects fresh readings, not the latest notification in history.
+    // Both dashboard oxygen levels use red here; keep their chart lines distinct.
+    const oxygenLow = Number.isFinite(oxygen) &&
+      (oxygen < ranges().warn || flags.some(([, , field]) => field === "oxygen"));
     const batteryLow = Number.isFinite(current?.battery) && current.battery <= 10 && !current.charging;
-    let warning = batteryLow || oxygenSeverity === "warning";
     for (const item of tiles.querySelectorAll("[data-metric]")) {
-      item.hidden = !prefs.shown.includes(item.dataset.metric);
       const metric = item.dataset.metric;
-      const flagged = fields.some(([key, , field, , compare]) => field === metric && current &&
-        Number.isFinite(current[field]) && Number.isFinite(prefs.thresholds[key]) &&
-        compare(current[field], prefs.thresholds[key]));
-      warning ||= flagged;
-      const severity = metric === "oxygen" && oxygenSeverity ? oxygenSeverity
+      item.hidden = !prefs.shown.includes(metric);
+      const flagged = flags.some(([, , field]) => field === metric);
+      const severity = metric === "oxygen" && oxygenLow ? "critical"
         : flagged || (metric === "battery" && batteryLow) ? "warning" : "";
       if (severity) item.dataset.flagged = severity;
       else delete item.dataset.flagged;
     }
-    document.body.dataset.miniSeverity = oxygenSeverity === "critical" ? "critical" : warning ? "warning" : "none";
+    document.body.dataset.miniSeverity = oxygenLow ? "critical"
+      : batteryLow || flags.length ? "warning" : "none";
     el("miniAlert").hidden = !prefs.notices;
-    const flags = fields.filter(([key, , field, , compare]) => current &&
-      Number.isFinite(current[field]) && Number.isFinite(prefs.thresholds[key]) &&
-      compare(current[field], prefs.thresholds[key]));
     const text = flags.length ? "Custom threshold: " + [...new Set(flags.map(f => metrics[f[2]].title))].join(", ") : "";
     el("miniRule").hidden = flags.length === 0;
     if (el("miniRule").textContent !== text) el("miniRule").textContent = text;

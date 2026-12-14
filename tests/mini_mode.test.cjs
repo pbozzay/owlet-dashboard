@@ -29,3 +29,51 @@ test("legacy readings cannot display an unverified sock or backfilled vitals", (
   assert.equal(legacyReading({...row, sock_off: true}, "sock-a").reporting, false);
   assert.equal(legacyReading({...row, oxygen_saturation: 0}, "sock-a").reporting, false);
 });
+
+const vm = require("node:vm");
+const fs = require("node:fs");
+
+test("Mini oxygen tint follows the live reading, independent of notification history", () => {
+  const controls = fs.readFileSync(require.resolve("../desktop/src-tauri/src/mini-controls.js"), "utf8");
+  const metric = name => ({dataset: {metric: name}, addEventListener() {}});
+  const oxygen = metric("oxygen"), battery = metric("battery");
+  const handlers = {};
+  const elements = {
+    miniTiles: {querySelectorAll: () => [oxygen, battery]},
+    miniSettings: {addEventListener() {}}, miniPin: {},
+    miniAlert: {textContent: "Earlier low oxygen"},
+    miniRule: {},
+  };
+  const document = {
+    getElementById: id => elements[id],
+    body: {dataset: {}},
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+  };
+  const context = {
+    document, Date, URLSearchParams, location: {search: ""},
+    sessionStorage: {getItem: () => null},
+    localStorage: {getItem: () => JSON.stringify({shown: ["oxygen", "battery"], thresholds: {oxygenLow: 92}})},
+    window: {owletMiniDashboardPreferences: {o2_warn_threshold: 90, o2_critical_threshold: 86}},
+  };
+  vm.runInNewContext(controls + "\ninstallOwletMiniControls(false);", context);
+  const report = (o2, charge = 72, live = true) => handlers["owlet-mini-sample"]({
+    detail: {live, reading: {recorded_at: new Date().toISOString(), oxygen: o2, battery: charge}},
+  });
+  const tint = () => document.body.dataset.miniSeverity;
+  report(88, 8); // Previously amber; oxygen wins over an active battery warning.
+  assert.equal(tint(), "critical");
+  assert.equal(oxygen.dataset.flagged, "critical");
+  report(87);
+  assert.equal(tint(), "critical");
+  report(96, 8);
+  assert.equal(tint(), "warning"); // Oxygen recovers; battery warning remains.
+  assert.equal(oxygen.dataset.flagged, undefined);
+  report(91);
+  assert.equal(tint(), "critical"); // Local custom oxygen threshold.
+  report(96);
+  assert.equal(tint(), "none");
+  assert.equal(elements.miniAlert.textContent, "Earlier low oxygen");
+  report(88);
+  report(88, 72, false);
+  assert.equal(tint(), "none"); // Stale/offline values must not look current.
+});

@@ -143,7 +143,7 @@ fn build_window(app: &AppHandle, label: String, url: Url) -> tauri::Result<Webvi
         .decorations(false)
         .resizable(true)
         .always_on_top(true)
-        .min_inner_size(270.0, 155.0)
+        .min_inner_size(270.0, crate::MINI_MIN_HEIGHT)
         .max_inner_size(720.0, 480.0)
         .initialization_script(format!(
             "window.__OWLET_MINI_SCOPE_WINDOW__ = true;\n{}", mini_initialization(app)

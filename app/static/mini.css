@@ -26,6 +26,7 @@ body.desktop-mini-player {
   font: 13px system-ui, sans-serif;
 }
 .desktop-mini-player .mini-card { width: 100%; }
+.desktop-mini-player #miniOverview { margin-top: 5px; }
 .desktop-mini-player [data-mini-drag] {
   display: flex;
   align-items: center;
@@ -154,10 +155,10 @@ body.desktop-mini-player::after {
 @media (prefers-reduced-motion: reduce) {
   .desktop-mini-player #miniStatus[data-signal="live"]::after { animation: none; }
 }
-body.desktop-mini-player[data-mini-severity="warning"] { box-shadow: inset 0 0 0 2px #d97706, inset 0 0 26px #f59e0b26; }
-body.desktop-mini-player[data-mini-severity="critical"] { box-shadow: inset 0 0 0 2px #dc2626, inset 0 0 28px #ef444433; }
+.desktop-mini-player[data-mini-severity="warning"] { background-image: linear-gradient(155deg, #f59e0b22, transparent 78%); }
+.desktop-mini-player[data-mini-severity="critical"] { background-image: linear-gradient(155deg, #ef44443d, transparent 85%); }
 .desktop-mini-player [data-metric][data-flagged="warning"] { border-color: #d97706; }
-.desktop-mini-player [data-metric][data-flagged="critical"] { border-color: #dc2626; }
+.desktop-mini-player [data-metric][data-flagged="critical"] { background: color-mix(in srgb, var(--mini-panel), #ef4444 28%); }
 :root[data-theme="light"] .desktop-mini-player #miniRule { color: #92400e; }
 :root[data-theme="light"] .desktop-mini-player .mini-form-error { color: #b91c1c; }
 .desktop-mini-player #miniChart { color: var(--mini-chart-o2); }

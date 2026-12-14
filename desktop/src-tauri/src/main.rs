@@ -21,6 +21,8 @@ mod windows_desktops;
 const SERVER_ADDR: (&str, u16) = ("127.0.0.1", 8877);
 const MINI_PATH: &str = "/desktop/mini/player";
 const MINI_LEGACY_PATH: &str = "/desktop/mini";
+const MINI_MIN_HEIGHT: f64 = 140.0;
+const MINI_DEFAULT_HEIGHT: f64 = 144.0;
 const MINI_DRAG_SIGNAL: &str = "owlet:desktop:mini-drag";
 const MINI_CLOSE_SIGNAL: &str = "owlet:desktop:mini-close";
 
@@ -300,9 +302,9 @@ fn sync_view_mode(win: &tauri::WebviewWindow, mini: bool) {
         if let Err(err) = win.set_decorations(false) {
             log_line(&format!("could not hide Mini Mode decorations: {err}"));
         }
-        let _ = win.set_min_size(Some(tauri::LogicalSize::new(270.0, 155.0)));
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(270.0, MINI_MIN_HEIGHT)));
         let _ = win.set_max_size(Some(tauri::LogicalSize::new(720.0, 480.0)));
-        let initial_size = mode.1.lock().unwrap().unwrap_or(tauri::LogicalSize::new(350.0, 184.0));
+        let initial_size = mode.1.lock().unwrap().unwrap_or(tauri::LogicalSize::new(350.0, MINI_DEFAULT_HEIGHT));
         place_mini(win, initial_size);
         set_mini_topmost(win, true);
     } else {
@@ -318,7 +320,7 @@ fn restore_full_window(win: &tauri::WebviewWindow, mini: &tauri::WebviewWindow) 
         if let (Ok(size), Ok(scale)) = (mini.inner_size(), mini.scale_factor()) {
             let logical = size.to_logical::<f64>(scale);
             *mode.1.lock().unwrap() = Some(tauri::LogicalSize::new(
-                logical.width.clamp(270.0, 720.0), logical.height.clamp(155.0, 480.0),
+                logical.width.clamp(270.0, 720.0), logical.height.clamp(MINI_MIN_HEIGHT, 480.0),
             ));
         }
         let _ = win.set_min_size(None::<tauri::Size>);
