@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
+from app.models import HISTORY_SOURCE as HISTORY_SOURCE
 from app.models import OwletReading, raw_alert_mask_has, raw_flag_active
 from app.notifications import (
     BATTERY_THRESHOLD,
@@ -20,8 +21,17 @@ from app.oxygen_challenges import challenge_analysis, parse_time, reading_in_any
 from app.quality import is_offline_reading
 
 
-# raw_json "source" tag on readings backfilled from Owlet's history services.
-HISTORY_SOURCE = "owlet_history_backfill"
+# Columns _row_to_analysis_reading expects, in order: everything analytics and
+# exports need without materializing each reading's full raw payload.
+_ANALYSIS_COLUMNS = """device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                       movement, sleep_state, skin_temperature,
+                       json_extract(raw_json, '$.sock_disconnected'),
+                       json_extract(raw_json, '$.SOCK_DISCON_ALRT.value'),
+                       json_extract(raw_json, '$.sock_off'),
+                       json_extract(raw_json, '$.SOCK_OFF.value'),
+                       json_extract(raw_json, '$.alerts_mask'),
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging,
+                       json_extract(raw_json, '$.source')"""
 
 
 # Per-reading raw storage keeps only what changes and what downstream code
@@ -1171,15 +1181,7 @@ class ReadingStore:
             # zeroed every rollup-driven widget on gapless 5s-cadence instances.
             cursor = await db.execute(
                 f"""
-                SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
-                       movement, sleep_state, skin_temperature,
-                       json_extract(raw_json, '$.sock_disconnected'),
-                       json_extract(raw_json, '$.SOCK_DISCON_ALRT.value'),
-                       json_extract(raw_json, '$.sock_off'),
-                       json_extract(raw_json, '$.SOCK_OFF.value'),
-                       json_extract(raw_json, '$.alerts_mask'),
-                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging,
-                       json_extract(raw_json, '$.source')
+                SELECT {_ANALYSIS_COLUMNS}
                 FROM readings
                 {where}
                 ORDER BY recorded_at DESC
@@ -1190,6 +1192,73 @@ class ReadingStore:
             rows = await cursor.fetchall()
 
         return [self._row_to_analysis_reading(row) for row in reversed(rows)]
+
+    async def iter_analysis_readings(
+        self,
+        *,
+        account_ids: list[int],
+        hours: int | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        device_serial: str | None = None,
+        batch_size: int = 5000,
+    ) -> AsyncIterator[list[OwletReading]]:
+        """Every reading in [start, end), oldest first, in batches — for exports
+        too large to hold in memory. `hours` counts back from the newest
+        reading, as in get_analysis_readings.
+
+        Each batch is its own short query that resumes after the last row seen
+        (keyset pagination on recorded_at, id), so a slow download never keeps a
+        read transaction open while the poller is writing. The query takes the
+        next rows of each account straight off the (account_id, recorded_at)
+        index and merges those, so a batch costs the same at the start of a
+        long history as at the end, however many accounts are involved.
+        """
+        await self.init()
+        if not account_ids:
+            return
+        if hours is not None and start is None:
+            latest = await self._latest_timestamp(device_serial=device_serial, account_ids=account_ids)
+            if latest:
+                start = datetime.fromisoformat(latest) - timedelta(hours=hours)
+        where_parts = ["account_id = ?"]
+        filters: list[Any] = []
+        if device_serial:
+            where_parts.append("device_serial = ?")
+            filters.append(device_serial)
+        if start is not None:
+            where_parts.append("recorded_at >= ?")
+            filters.append(start.isoformat())
+        if end is not None:
+            where_parts.append("recorded_at < ?")
+            filters.append(end.isoformat())
+        where = " AND ".join(where_parts)
+        after: tuple[str, int] | None = None
+        while True:
+            resume = " AND (recorded_at, id) > (?, ?)" if after else ""
+            per_account = f"""
+                SELECT * FROM (
+                    SELECT {_ANALYSIS_COLUMNS}, id AS reading_id, recorded_at AS at
+                    FROM readings
+                    WHERE {where}{resume}
+                    ORDER BY recorded_at, id
+                    LIMIT ?
+                )"""
+            params: list[Any] = []
+            for account_id in account_ids:
+                params.extend([account_id, *filters, *(after or ()), batch_size])
+            async with self._connect() as db:
+                cursor = await db.execute(
+                    " UNION ALL ".join(per_account for _ in account_ids) + " ORDER BY at, reading_id LIMIT ?",
+                    [*params, batch_size],
+                )
+                rows = await cursor.fetchall()
+            if not rows:
+                return
+            yield [self._row_to_analysis_reading(row) for row in rows]
+            if len(rows) < batch_size:
+                return
+            after = (rows[-1][-1], rows[-1][-2])
 
     async def get_summary(
         self,

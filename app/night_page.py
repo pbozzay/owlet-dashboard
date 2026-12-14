@@ -72,6 +72,7 @@ NIGHT_HEAD = """<style>
       font-variant-numeric: tabular-nums; }
     .week .legend { margin-top: 14px; }
     .week-note { font-size: 13px; color: var(--dim); line-height: 1.55; margin: 12px 0 0; }
+    .coverage-note { margin-bottom: 12px; }
     .week-note b { color: var(--ink); font-weight: 600; }
     .empty { text-align: center; color: var(--dim); padding: 70px 20px; font-size: 15px; }
   </style>"""
@@ -169,6 +170,35 @@ NIGHT_SCRIPTS = """<script>
         minO2, minO2At, coveredSec: (o2n + 0) * BUCKET_SEC };
     }
 
+    function measurementQuality(buckets) {
+      const step = BUCKET_SEC * 1000;
+      const slots = new Map();
+      for (const row of buckets) {
+        const source = row.live_oxygen_samples > 0 ? 'live' : row.backfill_oxygen_samples > 0 ? 'imported' : '';
+        if (!source) continue;
+        const time = new Date(row.bucket_start).getTime();
+        if (!Number.isFinite(time)) continue;
+        if (slots.get(time) !== 'live') slots.set(time, source);
+      }
+      if (!slots.size) return null;
+      const times = [...slots.keys()].sort((a, b) => a - b);
+      let live = 0, imported = 0, gaps = 0, longestGapSec = 0, gap = 0;
+      for (let time = times[0]; time <= times[times.length - 1]; time += step) {
+        const source = slots.get(time);
+        if (source === 'live') {
+          live++;
+          gap = 0;
+        } else {
+          if (source === 'imported') imported++;
+          if (gap === 0) gaps++;
+          gap += BUCKET_SEC;
+          longestGapSec = Math.max(longestGapSec, gap);
+        }
+      }
+      const total = Math.round((times[times.length - 1] - times[0]) / step) + 1;
+      return { live, imported, total, gaps: live ? gaps : 0, longestGapSec: live ? longestGapSec : 0 };
+    }
+
     function dipEvents(buckets) {
       // A "dip" groups adjacent 5m buckets whose floor fell under the warning
       // tier — but the
@@ -245,6 +275,13 @@ NIGHT_SCRIPTS = """<script>
           <span><i style="background:var(--awake)"></i>Awake</span>
           <span><i style="background:var(--nodata);border:1px solid var(--surface-line)"></i>No signal</span>
         </div></div>`;
+    }
+
+    function renderQuality(quality) {
+      if (!quality) return '';
+      const imported = quality.imported ? ` · ${quality.imported} from Owlet history only` : '';
+      const gap = quality.longestGapSec ? ` · longest gap in live data ${fmtDur(quality.longestGapSec)}` : '';
+      return `<p class="week-note coverage-note"><b>Live oxygen:</b> ${quality.live} of ${quality.total} five-minute blocks between the first and last oxygen readings${imported}${gap}.</p>`;
     }
 
     function renderStats(stats, dips) {
@@ -354,7 +391,8 @@ NIGHT_SCRIPTS = """<script>
           Readings appear once the sock has been worn overnight.</div>` + renderWeek();
         return;
       }
-      el('content').innerHTML = renderStats(stats, dips) + renderTimeline(win, buckets)
+      el('content').innerHTML = renderStats(stats, dips) + renderQuality(measurementQuality(buckets))
+        + renderTimeline(win, buckets)
         + renderEvents(dips) + renderWeek();
     }
 

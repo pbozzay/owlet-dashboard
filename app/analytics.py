@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from app.models import OwletReading
+from app.models import HISTORY_SOURCE, OwletReading
 from app.quality import is_offline_reading
 
 Bucket = Literal["5m", "10m", "15m", "30m", "hour", "6h", "12h", "day"]
@@ -116,6 +116,14 @@ def build_rollups(
                 "total_samples": len(rows),
                 "offline_samples": len(rows) - len(valid_rows),
                 "offline_seconds": offline_seconds,
+                "live_oxygen_samples": sum(
+                    r.oxygen_saturation is not None and r.raw.get("source") != HISTORY_SOURCE
+                    for r in valid_rows
+                ),
+                "backfill_oxygen_samples": sum(
+                    r.oxygen_saturation is not None and r.raw.get("source") == HISTORY_SOURCE
+                    for r in valid_rows
+                ),
                 # Battery and signal report even while the sock is off/charging,
                 # so they aggregate over all rows, not just valid vitals.
                 "avg_battery": _avg([row.battery for row in rows if row.battery is not None]),

@@ -21,10 +21,10 @@ See live readings, keep your own history, and explore sleep and oxygen trends fr
 ## Features
 
 - **Mini Mode:** A borderless, always-on-top card for live oxygen, heart rate, and battery. Drag or resize it, click a tile for its live graph, or pin it across Windows virtual desktops. It remembers where you left it.
-- **Live dashboard:** Watch vitals and battery, pan and zoom synchronized charts, distinguish offline gaps from actual readings, and export the filtered readings as CSV.
+- **Live dashboard:** Watch vitals and battery, pan and zoom synchronized charts, distinguish offline gaps from actual readings, and export filtered readings as CSV. For the complete stored history, use the [authenticated CSV export API](docs/development.md).
 - **Mobile web app (PWA):** Open your self-hosted dashboard on a phone or tablet. A one-time tip after sign-in shows how to add it to your Home Screen.
 - **Optional Web Push:** Enable [Web Push](docs/web-push.md) on your server. The installed mobile app walks you through **Enable alerts → Send test → Configure notifications**. On a supported desktop browser, opt in from **Settings → Alerts & reports** without installing anything. Choose battery, base-station power, Owlet oxygen, and monitoring interruption alerts per device. Keep Owlet's own alerts enabled.
-- **Sleep and oxygen trends:** Use **Tonight** for the night report and **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
+- **Sleep and oxygen trends:** **Tonight** distinguishes five-minute blocks with live oxygen readings from blocks available only in Owlet history. Use **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
 - **Local history and backfill:** Keep your own SQLite history. Import older Owlet averages where available to fill gaps without replacing full-detail readings. Short dips can be lost in the imported averages.
 - **Windows background mode:** Close to the tray and keep collecting while your PC stays awake. The tray can show native alerts; quit from the tray or turn background mode off in settings.
 - **Multiple socks and baby profiles:** Switch between linked socks and choose which child’s history to import. The dashboard can use the profile from Owlet or your own saved name and details.
@@ -128,4 +128,4 @@ Region options: `world` (typical US/global account) or `europe` (EU account).
 ## Roadmap
 
 - Configurable retention and downsampling, and reusable daily sleep rollups.
-- CSV API endpoint and optional Prometheus/Grafana metrics.
+- Optional Prometheus/Grafana metrics.
