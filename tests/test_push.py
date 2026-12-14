@@ -896,15 +896,20 @@ async def test_worker_delivers_battery_while_interruption_is_parked(bundle, monk
     service._clock = time.time
     delivered_battery = asyncio.Event()
     delivered_gap = asyncio.Event()
+    deliver = service._deliver
 
-    async def capture(_subscription, payload, *, ttl):
-        tag = json.loads(payload)["tag"]
-        if tag == "owlet-low_battery":
+    async def capture(_subscription, _payload, *, ttl):
+        pass
+
+    async def observe(job):
+        await deliver(job)
+        if job.event_type == "low_battery":
             delivered_battery.set()
-        elif tag == "owlet-monitoring_interrupted":
+        elif job.event_type == "monitoring_interrupted":
             delivered_gap.set()
 
     service.transport = capture
+    service._deliver = observe
     started = await bundle["store"].insert_reading(
         reading(datetime.now(UTC), low_battery=True, sock_disconnected=True),
         account_id=account["id"],

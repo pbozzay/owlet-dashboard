@@ -14,7 +14,7 @@ See live readings, keep your own history, and explore sleep and oxygen trends fr
 
 - **Mini Mode:** A borderless, always-on-top card for live oxygen, heart rate, and battery. Drag or resize it, click a tile for its live graph, or pin it across Windows virtual desktops. It remembers where you left it.
 - **Live dashboard:** Watch vitals and battery, pan and zoom synchronized charts, distinguish offline gaps from actual readings, and export the filtered readings as CSV.
-- **Mobile web app (PWA):** Open your hosted dashboard in Safari on iPhone or Chrome on Android. Add it to your Home Screen for one-tap access to the touch-friendly dashboard. Mobile Web Push is a separate feature and isn’t included here.
+- **Mobile web app (PWA):** Open your hosted dashboard in Safari on iPhone or Chrome on Android. Add it to your Home Screen for one-tap access to the touch-friendly dashboard. [Optional Web Push](docs/web-push.md) lets you choose battery, base power, Owlet oxygen, and monitoring interruption alerts on each device. It does not replace Owlet's own alerts.
 - **Sleep and oxygen trends:** Use **Tonight** for the night report and **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
 - **Local history and backfill:** Keep your own SQLite history. Import older Owlet averages where available to fill gaps without replacing full-detail readings. Short dips can be lost in the imported averages.
 - **Windows background mode:** Close to the tray and keep collecting while your PC stays awake. The tray can show native alerts; quit from the tray or turn background mode off in settings.
