@@ -80,7 +80,7 @@ QUEUE_SIZE = 100
 
 
 class PushGone(Exception):
-    """The push service says this subscription no longer exists (404/410)."""
+    """The subscription no longer exists or cannot be used with this key."""
 
 
 class PushRejected(Exception):
@@ -172,8 +172,14 @@ def make_pywebpush_transport(vapid, contact: str) -> Transport:
                 raise PushGone() from exc
             if status is None or status == 429 or status >= 500:
                 raise PushTemporaryError(f"push service status {status}") from exc
-            # e.g. Apple's 403 {"reason":"BadJwtToken"} for a placeholder contact
-            raise PushRejected(f"push service status {status}{await _reason(exc)}") from exc
+            reason = await _reason(exc)
+            if status == 400 and reason == "VapidPkHashMismatch":
+                # Apple still has the browser subscription, but it is bound
+                # to a previous VAPID key. Force a fresh browser registration.
+                raise PushGone() from exc
+            # Other signing errors are server-side and must not remove devices.
+            suffix = f" ({reason})" if reason else ""
+            raise PushRejected(f"push service status {status}{suffix}") from exc
         except Exception as exc:  # timeout, DNS, TLS, aiohttp client errors...
             raise PushTemporaryError(type(exc).__name__) from exc
 
@@ -186,7 +192,7 @@ async def _reason(exc) -> str:
         reason = json.loads(await exc.response.text()).get("reason")
     except Exception:
         return ""
-    return f" ({str(reason)[:60]})" if reason else ""
+    return str(reason)[:60] if reason else ""
 
 
 def contact_is_usable(vapid, contact: str) -> bool:

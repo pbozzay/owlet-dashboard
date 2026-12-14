@@ -655,7 +655,9 @@ SHELL_JS = """<script>
       }).then(function (r) {
         if (r.ok) return r.json();
         return r.json().catch(function () { return {}; }).then(function (data) {
-          var error = new Error(data.detail || 'Request failed');
+          var error = new Error(data.detail || (r.status === 502
+            ? 'The push service did not accept the notification. Try again later.'
+            : 'Request failed (HTTP ' + r.status + ')'));
           error.status = r.status;
           throw error;
         });
@@ -1507,9 +1509,10 @@ SHELL_JS = """<script>
 
   // The native shell changes this same window's geometry when /desktop/mini
   // loads. No native commands are granted to the connected server.
-  var miniButton = byId('miniModeButton');
-  if (miniButton && window.__OWLET_MINI_MODE__) {
-    miniButton.hidden = false;
+  var miniTemplate = byId('miniModeButtonTemplate');
+  if (miniTemplate && window.__OWLET_MINI_MODE__ && !byId('desktopMiniEntry')) {
+    var miniButton = miniTemplate.content.firstElementChild.cloneNode(true);
+    miniTemplate.before(miniButton);
     window.owletOpenMiniMode = async function () {
       await accountReady;
       var url = new URL('/desktop/mini', window.location.origin);
@@ -1638,7 +1641,7 @@ def render_shell(
       role="button" tabindex="0" aria-label="Data freshness — click to refresh"></span></a>
     <nav class="shell-tabs" aria-label="Views">{tabs_top}</nav>
     <span class="shell-side" id="profileMenuWrap">
-      <button id="miniModeButton" class="pp-link-btn" type="button" hidden title="Show the compact, always-on-top view">Mini Mode</button>
+      <template id="miniModeButtonTemplate"><button id="miniModeButton" class="pp-link-btn" type="button" title="Show the compact, always-on-top view">Mini Mode</button></template>
       <span class="bell-wrap">
         <button id="shellBell" class="shell-bell" type="button" aria-haspopup="true"
           aria-expanded="false" title="Notifications" aria-label="Notifications">

@@ -77,3 +77,25 @@ test("Mini oxygen tint follows the live reading, independent of notification his
   report(88, 72, false);
   assert.equal(tint(), "none"); // Stale/offline values must not look current.
 });
+
+
+test("Mini button is not rendered on web and does not duplicate the native control", () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const app = fs.readFileSync(require.resolve("../app/shell.py"), "utf8");
+  assert.match(app, /<template id="miniModeButtonTemplate"><button id="miniModeButton"[^>]*>Mini Mode<\/button><\/template>/);
+  const code = app.slice(app.indexOf("  var miniTemplate ="), app.indexOf("  // ---- desktop-mode notice:"));
+  assert.ok(code.includes("miniTemplate.before(miniButton)"));
+  for (const [native, currentButton, copies] of [[false, false, 0], [true, false, 1], [true, true, 0]]) {
+    const placed = [];
+    const template = {
+      content: {firstElementChild: {cloneNode: () => ({addEventListener() {}})}},
+      before: element => placed.push(element),
+    };
+    vm.runInNewContext(code, {
+      window: native ? {__OWLET_MINI_MODE__: true} : {},
+      byId: id => id === "miniModeButtonTemplate" ? template : currentButton,
+    });
+    assert.equal(placed.length, copies);
+  }
+});

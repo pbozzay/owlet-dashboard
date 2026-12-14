@@ -944,13 +944,16 @@ async def test_real_transport_encrypts_signs_and_maps_statuses(tmp_path):
         )),
         "auth": b64(auth_secret),
     }
-    received, statuses = [], [201, 410, 404, 503, 429, 403]
+    received, statuses = [], [201, 410, 404, 503, 429, 403, 400, 400]
 
     async def handler(request):
         received.append((request.headers.copy(), await request.read()))  # case-insensitive
         status = statuses.pop(0)
         if status == 403:  # what Apple answers to a placeholder contact
             return web.json_response({"reason": "BadJwtToken"}, status=403)
+        if status == 400:
+            reason = "VapidPkHashMismatch" if len(received) == 7 else "BadRequest"
+            return web.json_response({"reason": reason}, status=400)
         return web.Response(status=status)
 
     server = web.Application()
@@ -971,6 +974,10 @@ async def test_real_transport_encrypts_signs_and_maps_statuses(tmp_path):
             with pytest.raises(expected):
                 await send(subscription, payload, ttl=300)
         with pytest.raises(PushRejected, match=r"status 403 \(BadJwtToken\)"):
+            await send(subscription, payload, ttl=300)
+        with pytest.raises(PushGone):
+            await send(subscription, payload, ttl=300)
+        with pytest.raises(PushRejected, match=r"status 400 \(BadRequest\)"):
             await send(subscription, payload, ttl=300)
     finally:
         await runner.cleanup()
