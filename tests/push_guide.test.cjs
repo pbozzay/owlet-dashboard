@@ -13,6 +13,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
   const ids = {};
   const requests = [];
   const openedSettings = [];
+  const policy = {battery:true, base_power:true, oxygen:false, monitoring:false};
   let permissions = 0;
   const element = id => ids[id] ??= {
     hidden: true, disabled: false, classList: {toggle() {}}, setAttribute() {},
@@ -43,9 +44,10 @@ async function boot({installed = true, ios = false, native = false, supported = 
       if (url.endsWith('/preferences')) {
         const optionsBody = JSON.parse(options.body);
         if (failSave) return {ok:false, status:503, json:async()=>({})};
-        return {ok:true, json:async()=>optionsBody};
+        for (const key of Object.keys(policy)) if (key in optionsBody) policy[key] = optionsBody[key];
+        return {ok:true, json:async()=>({...policy})};
       }
-      return {ok: true, json: async () => ({enabled: server, public_key: 'AQ', battery:true, base_power:true})};
+      return {ok: true, json: async () => ({enabled: server, public_key: 'AQ', ...policy})};
     }
   });
   await settle();
@@ -160,8 +162,10 @@ test('Push choices persist independently and restore confirmed values on save fa
     const power = app.element('pushPowerChoice');
     assert.equal(battery.checked, true);
     assert.equal(power.checked, true);
+    assert.equal(app.element('pushOxygenChoice').checked, false);
+    assert.equal(app.element('pushMonitoringChoice').checked, false);
     battery.checked = false;
-    app.element('pushChoices').change();
+    app.element('pushChoices').change({target:battery});
     assert.equal(app.element('pushChoices').disabled, true);
     await settle();
     assert.equal(app.requests.at(-1), '/api/push/preferences');

@@ -335,7 +335,7 @@ async def test_low_battery_sends_one_generic_push(bundle):
 
 
 @pytest.mark.asyncio
-async def test_only_allowlisted_events_are_pushed(bundle):
+async def test_vitals_and_interruptions_are_not_pushed_without_opt_in(bundle):
     _user, account, _client = await owner_with_device(bundle)
     clinical_and_other = reading(
         NOW, low_battery=False, low_oxygen_alert=True, critical_oxygen_alert=True,
@@ -350,9 +350,12 @@ async def test_only_allowlisted_events_are_pushed(bundle):
 
     bundle["push"].enqueue(account["id"], started)
     await bundle["push"].drain()
-    # Vitals are never pushed; sock off / stopped reporting are not announced yet.
+    bundle["clock"].advance(seconds=65)
+    await bundle["push"].drain()
     assert bundle["transport"].sent == []
-    assert set(push_module.PUSH_EVENTS) == {"low_battery", "critical_battery", "lost_power"}
+    assert "high_oxygen" not in push_module.PUSH_EVENTS
+    assert "low_heart_rate" not in push_module.PUSH_EVENTS
+    assert "custom_low_oxygen" not in push_module.PUSH_EVENTS
 
 
 # ------------------------------------------------------- other device events
@@ -742,13 +745,13 @@ async def test_push_preferences_filter_each_device_and_do_not_filter_test(bundle
     path = "/api/push/preferences"
     sub = "/api/push/subscribe"
     assert laptop.post(sub, json={"endpoint": laptop_endpoint, "keys": KEYS}).json() == {
-        "ok": True, "battery": True, "base_power": True,
+        "ok": True, "battery": True, "base_power": True, "oxygen": False, "monitoring": False,
     }
     power_only = {"endpoint": ENDPOINT, "battery": False, "base_power": True}
     assert outsider.post(path, json=power_only).status_code == 404
     assert phone.post(path, json={**power_only, "battery": "false"}).status_code == 422
     assert phone.post(path, json=power_only).json() == {
-        "ok": True, "battery": False, "base_power": True,
+        "ok": True, "battery": False, "base_power": True, "oxygen": False, "monitoring": False,
     }
     assert phone.post(sub, json={"endpoint": ENDPOINT, "keys": KEYS}).json()["battery"] is False
     assert laptop.post(path, json={
@@ -801,3 +804,118 @@ async def test_battery_retry_stops_if_device_turns_battery_off(bundle):
     service._sleep = opt_out_during_retry
     await collect(bundle, account, reading(NOW, low_battery=True))
     assert attempts == [ENDPOINT]
+
+@pytest.mark.asyncio
+async def test_oxygen_push_uses_owlet_flags_and_honors_each_devices_opt_in(bundle):
+    user, account, phone = await owner_with_device(bundle)
+    other = "https://fcm.googleapis.com/fcm/send/oxygen-policy-other"
+    laptop = client_for(bundle["app"], await _second_session(bundle, user))
+    assert laptop.post("/api/push/subscribe", json={"endpoint": other, "keys": KEYS}).status_code == 200
+    path = "/api/push/preferences"
+    saved = phone.post(path, json={"endpoint": ENDPOINT, "oxygen": True})
+    assert saved.json() == {
+        "ok": True, "battery": True, "base_power": True, "oxygen": True, "monitoring": False,
+    }
+    assert phone.post(path, json={"endpoint": ENDPOINT, "battery": False}).json()["oxygen"] is True
+    # The chart value alone is not an Owlet alert.
+    await collect(bundle, account, OwletReading(
+        device_serial=SERIAL, recorded_at=NOW - timedelta(seconds=5), oxygen_saturation=83,
+        raw={"custom_low_oxygen": True},
+    ))
+    assert bundle["transport"].sent == []
+    await collect(bundle, account, reading(NOW, low_battery=False,
+                                         low_oxygen_alert=True, critical_oxygen_alert=True))
+    sent = bundle["transport"].sent
+    assert [(endpoint, payload["tag"]) for endpoint, payload, _ in sent] == [
+        (ENDPOINT, "owlet-critical_oxygen")
+    ]
+    assert "83" not in json.dumps(sent[0][1]) and SERIAL not in json.dumps(sent[0][1])
+
+
+@pytest.mark.asyncio
+async def test_reconnect_resets_interruption_timer_and_does_not_block_other_pushes(bundle):
+    user, account, phone = await owner_with_device(bundle)
+    other = "https://fcm.googleapis.com/fcm/send/monitor-policy-other"
+    laptop = client_for(bundle["app"], await _second_session(bundle, user))
+    assert laptop.post("/api/push/subscribe", json={"endpoint": other, "keys": KEYS}).status_code == 200
+    assert phone.post("/api/push/preferences", json={"endpoint": ENDPOINT, "monitoring": True}).status_code == 200
+    clock = bundle["clock"]
+    await collect(bundle, account, reading(NOW, low_battery=False, sock_disconnected=True))
+    clock.advance(seconds=20)
+    await collect(bundle, account, reading(clock.moment, low_battery=True))  # healthy again
+    assert {p["tag"] for _, p, _ in bundle["transport"].sent} == {"owlet-low_battery"}
+    bundle["transport"].sent.clear()
+    clock.advance(seconds=39)
+    await collect(bundle, account, reading(clock.moment, low_battery=False,
+                                         sock_disconnected=True, sock_off=True))
+    clock.advance(seconds=1)  # original minute expires, second interruption only 1 second old
+    await bundle["push"].drain()
+    assert bundle["transport"].sent == []
+    clock.advance(seconds=58)
+    await bundle["push"].drain()
+    assert bundle["transport"].sent == []
+    clock.advance(seconds=1)
+    await bundle["push"].drain()
+    assert [(e, p["tag"]) for e, p, _ in bundle["transport"].sent] == [
+        (ENDPOINT, "owlet-monitoring_interrupted")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_charger_and_opt_out_cancel_pending_interruption(bundle):
+    _user, account, phone = await owner_with_device(bundle)
+    path = "/api/push/preferences"
+    assert phone.post(path, json={"endpoint": ENDPOINT, "monitoring": True}).status_code == 200
+    await collect(bundle, account, reading(NOW, low_battery=False, sock_off=True))
+    clock = bundle["clock"]
+    clock.advance(seconds=30)
+    await collect(bundle, account, OwletReading(
+        device_serial=SERIAL, recorded_at=clock.moment, charging=True, raw={"sock_off": True},
+    ))
+    clock.advance(seconds=30)
+    await bundle["push"].drain()
+    assert bundle["transport"].sent == []
+
+    await collect(bundle, account, reading(clock.moment, low_battery=False,
+                                         serial="OTHER-SOCK-001", sock_disconnected=True))
+    assert phone.post(path, json={"endpoint": ENDPOINT, "monitoring": False}).status_code == 200
+    clock.advance(seconds=60)
+    await bundle["push"].drain()
+    assert bundle["transport"].sent == []
+
+@pytest.mark.asyncio
+async def test_worker_delivers_battery_while_interruption_is_parked(bundle, monkeypatch):
+    import time
+
+    _user, account, client = await owner_with_device(bundle)
+    assert client.post("/api/push/preferences", json={
+        "endpoint": ENDPOINT, "monitoring": True,
+    }).status_code == 200
+    monkeypatch.setattr(push_module, "INTERRUPTION_CONFIRM_SECONDS", 0.25)
+    service = bundle["push"]
+    service._clock = time.time
+    delivered_battery = asyncio.Event()
+    delivered_gap = asyncio.Event()
+
+    async def capture(_subscription, payload, *, ttl):
+        tag = json.loads(payload)["tag"]
+        if tag == "owlet-low_battery":
+            delivered_battery.set()
+        elif tag == "owlet-monitoring_interrupted":
+            delivered_gap.set()
+
+    service.transport = capture
+    started = await bundle["store"].insert_reading(
+        reading(datetime.now(UTC), low_battery=True, sock_disconnected=True),
+        account_id=account["id"],
+    )
+    service.enqueue(account["id"], started)
+    worker = asyncio.create_task(service.run())
+    try:
+        await asyncio.wait_for(delivered_battery.wait(), 2)
+        assert not delivered_gap.is_set()
+        await asyncio.wait_for(delivered_gap.wait(), 3)
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker

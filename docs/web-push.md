@@ -1,11 +1,8 @@
 # Push notifications (optional, off by default)
 
 The dashboard can send a Web Push notification to phones and browsers you
-choose, even when the dashboard is closed. Every subscribed device gets the
-device alerts: **low or critical sock battery** and **Base Station lost
-power**. Oxygen and heart-rate alerts are not sent as pushes. It is a
-convenience on top of the Owlet app, not a replacement for it, and not a
-medical alarm.
+choose, even when the dashboard is closed. It supplements the Owlet app and
+Base Station alarms; it is not a medical monitor or a substitute for them.
 
 To turn it on, set two variables and restart:
 
@@ -20,11 +17,18 @@ answers `403 BadJwtToken` to placeholder domains such as `example.test`.
 Then, on each device, open **Settings → Alerts & reports → Push notifications
 on this device**, tap **Turn on**, and use **Send test** to check it.
 
-Once push is on, choose **Sock battery (low or critical)** and **Base Station
-power loss** in Settings. Both start checked, and changes apply only to this
-device. **Send test** works even with both choices turned off.
-When the Home Screen app sends a setup test, **Configure notifications** opens
-these choices directly.
+Once push is on, choose the categories for that device:
+
+- **Sock battery (low or critical)** and **Base Station power loss** start checked.
+- **Owlet low or critical oxygen** starts unchecked. These messages are based only
+  on Owlet's alert flags, not on brief chart dips or dashboard thresholds.
+- **Monitoring interrupted** starts unchecked. It covers an Owlet-reported sock-off
+  or disconnect that lasts at least a minute. Reconnecting or docking the sock
+  cancels a pending alert. It cannot detect outages that prevent Owlet from
+  reporting any status or stop the dashboard from running.
+
+**Send test** is independent of those choices. After a Home Screen setup test,
+**Configure notifications** opens these settings directly.
 
 - **iPhone / iPad (iOS 16.4+)**: add the dashboard to the Home Screen first
   (Share → Add to Home Screen) and open it from that icon. The dashboard must
@@ -37,8 +41,9 @@ these choices directly.
 - **Limits**: delivery depends on Apple's/Google's/Mozilla's push services and
   on the device's notification and Focus settings, so it is best-effort: a
   push can be late or never arrive, and silence from the dashboard does not
-  mean everything is fine. Each event is announced at most once every 30
-  minutes per sock, and only while it is current (within 5 minutes). If the
+  mean everything is fine. Most events are announced at most once every 30
+  minutes per sock (5 minutes for each Owlet oxygen alert type), and only while
+  they are current (within 5 minutes). If the
   dashboard itself is down, it cannot send anything.
 - **Key**: the server creates a VAPID key at `<data dir>/vapid_private.pem`
   (mode 0600) on first use. Keep it with your data backups and out of Git;

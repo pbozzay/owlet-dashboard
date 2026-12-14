@@ -37,7 +37,9 @@ from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
 from app.push import PushService, is_allowed_endpoint
-from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PushStore
+from app.push_store import (
+    PUSH_ALL_CATEGORIES, PUSH_BASE_POWER, PUSH_BATTERY, PUSH_MONITORING, PUSH_OXYGEN, PushStore,
+)
 from app.pwa import MANIFEST, SERVICE_WORKER_JS
 from app.quality import is_offline_reading
 from app.ratelimit import RateLimiter
@@ -133,6 +135,8 @@ def create_app(
     store = store or ReadingStore(settings.database_path)
     auth_store = auth_store or AuthStore(settings.database_path)
     push = push or PushService.from_settings(settings, PushStore(store.db_path))
+    if push.interruption_active is None:
+        push.interruption_active = store.monitoring_interruption_active
     state: dict[str, object] = {"store": store}
     rollup_cache: dict[tuple, tuple[float, dict]] = {}
     rhythm_rollups = RhythmRollups(store)
@@ -1046,8 +1050,13 @@ def create_app(
             "public_key": push.public_key if push.available else None,
         }
 
+    push_categories = {
+        "battery": PUSH_BATTERY, "base_power": PUSH_BASE_POWER,
+        "oxygen": PUSH_OXYGEN, "monitoring": PUSH_MONITORING,
+    }
+
     def _push_preferences(mask: int) -> dict[str, bool]:
-        return {"battery": bool(mask & PUSH_BATTERY), "base_power": bool(mask & PUSH_BASE_POWER)}
+        return {name: bool(mask & bit) for name, bit in push_categories.items()}
 
     def _push_endpoint(payload: dict[str, object]) -> str:
         endpoint = str(payload.get("endpoint") or "").strip()
@@ -1092,13 +1101,24 @@ def create_app(
         if not push.available:
             raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
         endpoint = _push_endpoint(payload)
-        battery, base_power = payload.get("battery"), payload.get("base_power")
-        if not isinstance(battery, bool) or not isinstance(base_power, bool):
-            raise HTTPException(status_code=422, detail="Both alert choices must be true or false")
-        mask = (PUSH_BATTERY if battery else 0) | (PUSH_BASE_POWER if base_power else 0)
-        if not await push.store.set_event_mask(endpoint, user_id=user["id"], event_mask=mask):
+        mask, changed = 0, 0
+        for name, bit in push_categories.items():
+            if name not in payload:
+                continue
+            enabled = payload[name]
+            if not isinstance(enabled, bool):
+                raise HTTPException(status_code=422, detail="Alert choices must be true or false")
+            changed |= bit
+            if enabled:
+                mask |= bit
+        if not changed:
+            raise HTTPException(status_code=422, detail="No alert choices were provided")
+        saved = await push.store.set_event_mask(
+            endpoint, user_id=user["id"], event_mask=mask, preserve_mask=PUSH_ALL_CATEGORIES & ~changed,
+        )
+        if saved is None:
             raise HTTPException(status_code=404, detail="This device is not subscribed")
-        return {"ok": True, **_push_preferences(mask)}
+        return {"ok": True, **_push_preferences(saved)}
 
     @app.post("/api/push/unsubscribe")
     async def push_unsubscribe(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):

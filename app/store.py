@@ -1792,6 +1792,35 @@ class ReadingStore:
             await self._insert_notification_event(db, event, account_id=account_id)
         return started
 
+    async def monitoring_interruption_active(
+        self, account_id: int, device_serial: str, since: str,
+    ) -> bool:
+        """Check the entire episode; a normal or charging reading ends it."""
+        await self.init()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                       movement, sleep_state, skin_temperature, raw_json,
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                FROM readings
+                WHERE account_id = ? AND device_serial = ? AND recorded_at >= ?
+                ORDER BY recorded_at
+                """,
+                (account_id, device_serial, since),
+            )
+            rows = await cursor.fetchall()
+        if not rows:
+            return False
+        for row in rows:
+            reading = self._row_to_reading(row)
+            if reading.charging or not any(
+                event.event_type in {"sock_disconnected", "sock_off"}
+                for event in extract_notifications(reading)
+            ):
+                return False
+        return True
+
     async def _insert_battery_threshold(
         self, db: aiosqlite.Connection, reading: OwletReading, account_id: int,
     ) -> None:

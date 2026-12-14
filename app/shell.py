@@ -649,8 +649,13 @@ SHELL_JS = """<script>
     var toggle = byId('pushToggle'), test = byId('pushTest');
     if (!row || !toggle || !test || tauriInvoke()) return;
     var publicKey = null, savedChoices = null;
-    var choices = byId('pushChoices'), batteryChoice = byId('pushBatteryChoice');
-    var powerChoice = byId('pushPowerChoice'), choiceStatus = byId('pushChoiceStatus');
+    var choices = byId('pushChoices'), choiceStatus = byId('pushChoiceStatus');
+    var choiceInputs = {
+      battery: byId('pushBatteryChoice'), base_power: byId('pushPowerChoice'),
+      oxygen: byId('pushOxygenChoice'), monitoring: byId('pushMonitoringChoice')
+    };
+    var choiceNames = Object.keys(choiceInputs);
+    var hasPolicyUI = choices && choiceNames.every(function (name) { return choiceInputs[name]; });
     var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
     var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
     var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false, guideTested = false;
@@ -698,15 +703,15 @@ SHELL_JS = """<script>
       return registration().then(function (reg) { return reg.pushManager.getSubscription(); });
     }
     function showChoices(saved) {
-      if (!choices || !batteryChoice || !powerChoice) return;
-      savedChoices = saved && typeof saved.battery === 'boolean' &&
-        typeof saved.base_power === 'boolean' ? saved : null;
+      if (!hasPolicyUI) return;
+      savedChoices = saved && choiceNames.every(function (name) {
+        return typeof saved[name] === 'boolean';
+      }) ? saved : null;
       choices.hidden = !savedChoices;
       choices.disabled = !savedChoices;
-      if (savedChoices) {
-        batteryChoice.checked = savedChoices.battery;
-        powerChoice.checked = savedChoices.base_power;
-      }
+      if (savedChoices) choiceNames.forEach(function (name) {
+        choiceInputs[name].checked = savedChoices[name];
+      });
     }
     function show(subscribed) {
       if (!subscribed) { showChoices(null); guideTested = false; }
@@ -850,11 +855,14 @@ SHELL_JS = """<script>
       });
     }
     test.addEventListener('click', sendTest);
-    if (choices && batteryChoice && powerChoice) {
-      choices.addEventListener('change', function () {
+    if (hasPolicyUI) {
+      choices.addEventListener('change', function (event) {
         if (!savedChoices || choices.disabled) return;
+        var name = choiceNames.find(function (key) { return choiceInputs[key] === event.target; });
+        if (!name) return;
         var previous = savedChoices;
-        var next = { battery: batteryChoice.checked, base_power: powerChoice.checked };
+        var next = {};
+        next[name] = choiceInputs[name].checked;
         choices.disabled = true;
         toggle.disabled = true;
         if (choiceStatus) choiceStatus.textContent = 'Saving alert choices...';
@@ -883,7 +891,7 @@ SHELL_JS = """<script>
         if (guideTested) {
           dismissGuide();
           openSettingsModal('alerts');
-          var target = savedChoices ? batteryChoice : toggle;
+          var target = savedChoices ? choiceInputs.battery : toggle;
           if (target && target.focus) target.focus();
           return;
         }
@@ -2002,8 +2010,11 @@ def render_shell(
                 <legend>Send me phone alerts for</legend>
                 <label><input type="checkbox" id="pushBatteryChoice"> Sock battery (low or critical)</label>
                 <label><input type="checkbox" id="pushPowerChoice"> Base Station power loss</label>
+                <label><input type="checkbox" id="pushOxygenChoice"> Owlet low or critical oxygen</label>
+                <label><input type="checkbox" id="pushMonitoringChoice"> Monitoring interrupted</label>
                 <small id="pushChoiceStatus" aria-live="polite"></small>
-                <small>These choices apply to this device only. Keep Owlet's own alerts on.</small>
+                <small>Monitoring interruption must last a minute. These choices apply to this device only.
+                  Push can be late or missed; keep Owlet's own alerts on.</small>
               </fieldset>
             </div>
             <div class="set-row">

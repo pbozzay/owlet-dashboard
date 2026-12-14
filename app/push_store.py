@@ -8,7 +8,11 @@ from app.store import _WALConnection
 MAX_SUBSCRIPTIONS_PER_USER = 20
 PUSH_BATTERY = 1
 PUSH_BASE_POWER = 2
-PUSH_ALL_CATEGORIES = PUSH_BATTERY | PUSH_BASE_POWER
+PUSH_OXYGEN = 4
+PUSH_MONITORING = 8
+# New and upgraded subscriptions receive only the original two categories.
+PUSH_DEFAULT_CATEGORIES = PUSH_BATTERY | PUSH_BASE_POWER
+PUSH_ALL_CATEGORIES = PUSH_DEFAULT_CATEGORIES | PUSH_OXYGEN | PUSH_MONITORING
 
 
 class PushStore:
@@ -48,7 +52,7 @@ class PushStore:
             cursor = await db.execute("PRAGMA table_info(push_subscriptions)")
             if "event_mask" not in {row[1] for row in await cursor.fetchall()}:
                 await db.execute(
-                    f"ALTER TABLE push_subscriptions ADD COLUMN event_mask INTEGER NOT NULL DEFAULT {PUSH_ALL_CATEGORIES}"
+                    f"ALTER TABLE push_subscriptions ADD COLUMN event_mask INTEGER NOT NULL DEFAULT {PUSH_DEFAULT_CATEGORIES}"
                 )
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)"
@@ -105,7 +109,7 @@ class PushStore:
                     event_mask=CASE WHEN push_subscriptions.user_id=excluded.user_id
                                     THEN push_subscriptions.event_mask ELSE ? END
                 """,
-                (user_id, endpoint, p256dh, auth, label, session_hash, PUSH_ALL_CATEGORIES),
+                (user_id, endpoint, p256dh, auth, label, session_hash, PUSH_DEFAULT_CATEGORIES),
             )
             await db.commit()
         return True
@@ -143,15 +147,20 @@ class PushStore:
             row = await cursor.fetchone()
         return _subscription_info(row) if row else None
 
-    async def set_event_mask(self, endpoint: str, *, user_id: int, event_mask: int) -> bool:
+    async def set_event_mask(
+        self, endpoint: str, *, user_id: int, event_mask: int, preserve_mask: int = 0,
+    ) -> int | None:
         await self.init()
         async with self._connect() as db:
             cursor = await db.execute(
-                "UPDATE push_subscriptions SET event_mask = ? WHERE endpoint = ? AND user_id = ?",
-                (event_mask, endpoint, user_id),
+                "UPDATE push_subscriptions SET event_mask = (event_mask & ?) | ? "
+                "WHERE endpoint = ? AND user_id = ? RETURNING event_mask",
+                (preserve_mask, event_mask, endpoint, user_id),
             )
+            row = await cursor.fetchone()
+            await cursor.close()
             await db.commit()
-            return cursor.rowcount > 0
+            return int(row[0]) if row else None
 
     async def subscriptions_for_account(self, account_id: int) -> list[dict[str, Any]]:
         """Devices of the user who owns this Owlet account — nobody else's."""

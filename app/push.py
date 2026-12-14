@@ -1,4 +1,4 @@
-"""Opt-in Web Push for device events (sock battery, Base Station power).
+"""Opt-in Web Push for device events and selected Owlet alerts.
 
 Deliberately separate from collection: the poller hands freshly stored events to
 ``PushService.enqueue`` (synchronous, never blocks, never raises) and a single
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PushStore
+from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PUSH_MONITORING, PUSH_OXYGEN, PushStore
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +38,25 @@ PUSH_EVENTS: dict[str, str] = {
     "low_battery": "Sock battery is low. Open the dashboard to check.",
     "critical_battery": "Sock battery is critically low. Open the dashboard to check.",
     "lost_power": "The Base Station lost power. Open the dashboard to check.",
+    "low_oxygen": "Owlet reported a low oxygen alert. Check the Owlet app.",
+    "critical_oxygen": "Owlet reported a critical oxygen alert. Check the Owlet app.",
+    "monitoring_interrupted": "Owlet reports the sock is off or disconnected. Open the dashboard to check.",
 }
+EVENT_CATEGORY = {
+    "low_battery": PUSH_BATTERY,
+    "critical_battery": PUSH_BATTERY,
+    "lost_power": PUSH_BASE_POWER,
+    "low_oxygen": PUSH_OXYGEN,
+    "critical_oxygen": PUSH_OXYGEN,
+    "monitoring_interrupted": PUSH_MONITORING,
+}
+INTERRUPTION_EVENTS = frozenset({"sock_off", "sock_disconnected"})
+INTERRUPTION_CONFIRM_SECONDS = 60.0
+OXYGEN_COOLDOWN_SECONDS = 5 * 60
 # When both start in the same reading, only the more serious one is announced.
-SUPERSEDED_BY: dict[str, str] = {"low_battery": "critical_battery"}
+SUPERSEDED_BY: dict[str, str] = {
+    "low_battery": "critical_battery", "low_oxygen": "critical_oxygen",
+}
 TEST_BODY = "Test notification. This device is set up to receive alerts."
 
 # Browser push services. Subscriptions are user-supplied URLs the server will
@@ -84,6 +100,7 @@ class _Job:
     device_serial: str
     event_type: str
     recorded_at: str
+    not_before: float = 0.0
 
 
 def is_allowed_endpoint(endpoint: str) -> bool:
@@ -197,6 +214,9 @@ class PushService:
         self._clock = clock
         self._sleep = sleep
         self._queue: asyncio.Queue[_Job] = asyncio.Queue(maxsize=queue_size)
+        self._waiting: list[_Job] = []
+        self._max_waiting = queue_size
+        self.interruption_active: Callable[[int, str, str], Awaitable[bool]] | None = None
 
     @classmethod
     def from_settings(cls, settings, push_store: PushStore) -> PushService:
@@ -239,12 +259,22 @@ class PushService:
         try:
             events = list(events)
             started = {(event.device_serial, event.event_type) for event in events}
+            interruptions = set()
             for event in events:
-                if event.event_type not in PUSH_EVENTS:
+                event_type = event.event_type
+                if event_type in INTERRUPTION_EVENTS:
+                    key = (event.device_serial, event.recorded_at)
+                    if key in interruptions:
+                        continue
+                    interruptions.add(key)
+                    event_type = "monitoring_interrupted"
+                if event_type not in EVENT_CATEGORY:
                     continue
-                if (event.device_serial, SUPERSEDED_BY.get(event.event_type)) in started:
+                if (event.device_serial, SUPERSEDED_BY.get(event_type)) in started:
                     continue
-                job = _Job(int(account_id), event.device_serial, event.event_type, event.recorded_at)
+                not_before = (self._clock() + INTERRUPTION_CONFIRM_SECONDS
+                              if event_type == "monitoring_interrupted" else 0.0)
+                job = _Job(int(account_id), event.device_serial, event_type, event.recorded_at, not_before)
                 try:
                     self._queue.put_nowait(job)
                 except asyncio.QueueFull:
@@ -252,27 +282,60 @@ class PushService:
         except Exception:
             logger.exception("could not queue push events")
 
+    def _pop_due(self) -> _Job | None:
+        now = self._clock()
+        for index, job in enumerate(self._waiting):
+            if job.not_before <= now:
+                return self._waiting.pop(index)
+        return None
+
+    def _park(self, job: _Job) -> None:
+        if len(self._waiting) < self._max_waiting:
+            self._waiting.append(job)
+        else:
+            logger.warning("push confirmation queue full; dropping %s", job.event_type)
+
     async def run(self) -> None:
-        """Worker loop. One bad job never ends it."""
+        """Wait for interruptions without blocking immediate alerts."""
         while True:
-            job = await self._queue.get()
+            job = self._pop_due()
+            queued = job is None
+            if queued:
+                try:
+                    if self._waiting:
+                        remaining = min(item.not_before for item in self._waiting) - self._clock()
+                        job = await asyncio.wait_for(self._queue.get(), max(0.01, remaining))
+                    else:
+                        job = await self._queue.get()
+                except TimeoutError:
+                    continue
+            assert job is not None
             try:
-                await self._deliver(job)
+                if job.not_before > self._clock():
+                    self._park(job)
+                else:
+                    await self._deliver(job)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("push delivery failed for %s", job.event_type)
             finally:
-                self._queue.task_done()
+                if queued:
+                    self._queue.task_done()
 
     async def drain(self) -> None:
-        """Process everything queued right now (tests; not used by the app)."""
+        """Process due work using the injected clock (tests only)."""
         while not self._queue.empty():
             job = self._queue.get_nowait()
             try:
-                await self._deliver(job)
+                if job.not_before > self._clock():
+                    self._park(job)
+                else:
+                    await self._deliver(job)
             finally:
                 self._queue.task_done()
+        while (job := self._pop_due()) is not None:
+            await self._deliver(job)
 
     def _is_current(self, recorded_at: str) -> bool:
         try:
@@ -289,7 +352,10 @@ class PushService:
             return
         if not self._is_current(job.recorded_at):
             return
-        category = PUSH_BASE_POWER if job.event_type == "lost_power" else PUSH_BATTERY
+        category = EVENT_CATEGORY[job.event_type]
+        interruption = job if category == PUSH_MONITORING else None
+        if interruption and not await self._confirmed(interruption):
+            return
         subscriptions = [
             sub for sub in await self.store.subscriptions_for_account(job.account_id)
             if sub["event_mask"] & category
@@ -301,12 +367,19 @@ class PushService:
             job.device_serial,
             job.event_type,
             now=self._clock(),
-            cooldown_seconds=COOLDOWN_SECONDS,
+            cooldown_seconds=OXYGEN_COOLDOWN_SECONDS if category == PUSH_OXYGEN else COOLDOWN_SECONDS,
         ):
             return
         payload = _payload(PUSH_EVENTS[job.event_type], tag=f"owlet-{job.event_type}")
         for subscription in subscriptions:
-            await self._send(subscription, payload, policy=(job.account_id, category))
+            await self._send(
+                subscription, payload, policy=(job.account_id, category), interruption=interruption,
+            )
+
+    async def _confirmed(self, job: _Job) -> bool:
+        if self.interruption_active is None:
+            return False
+        return await self.interruption_active(job.account_id, job.device_serial, job.recorded_at)
 
     async def send_test(self, subscription: dict[str, Any]) -> str:
         """One immediate test push to a single device. Returns 'sent', 'gone',
@@ -317,7 +390,7 @@ class PushService:
 
     async def _send(
         self, subscription: dict[str, Any], payload: str, *, retries: bool = True,
-        policy: tuple[int, int] | None = None,
+        policy: tuple[int, int] | None = None, interruption: _Job | None = None,
     ) -> str:
         assert self.transport is not None
         endpoint = subscription["endpoint"]
@@ -325,6 +398,8 @@ class PushService:
         for attempt in range(len(delays) + 1):
             # Honor an opt-out or sign-out while delivery was queued or retrying.
             if policy and not await self.store.allows_category(policy[0], endpoint, policy[1]):
+                return "skipped"
+            if interruption and not await self._confirmed(interruption):
                 return "skipped"
             try:
                 await self.transport(subscription, payload, ttl=TTL_SECONDS)
