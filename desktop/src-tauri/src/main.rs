@@ -725,6 +725,11 @@ fn main() {
                     let close_window = win.clone();
                     win.on_window_event(move |event| {
                         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            if sample_only {
+                                api.prevent_close();
+                                close_window.app_handle().exit(0);
+                                return;
+                            }
                             if close_window.state::<ViewMode>().0.lock().unwrap().is_some() {
                                 remember_mini_position(&close_window);
                             }
