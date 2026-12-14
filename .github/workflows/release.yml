@@ -219,8 +219,8 @@ jobs:
         VERSION: ${{ needs.plan.outputs.version }}
       run: |
         set -euo pipefail
-        git fetch --no-tags origin main
-        git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        git fetch --no-tags origin refs/heads/main
+        git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
         gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$RUNNER_TEMP/owlet-releases.json"
         git fetch --tags origin
         python desktop/ci/plan_release.py --verify-artifacts "$RUNNER_TEMP/owlet-releases.json" "$VERSION" dist-installer
