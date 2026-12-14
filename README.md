@@ -6,9 +6,9 @@ See live readings, keep your own history, and explore sleep and oxygen trends fr
 
 | Windows desktop app | Self-hosted web app on iPhone |
 | :---: | :---: |
-| <img src="docs/screenshots/owlet-desktop-demo.gif" width="480" alt="Click Mini Mode, keep working in another app, pin across Windows virtual desktops, and see the card turn red during a simulated oxygen drop."> | <img src="docs/screenshots/owlet-mobile-demo.gif" width="480" alt="Open the self-hosted dashboard in Safari, add it to the Home Screen, enable Web Push, and see an illustrated test notification."> |
+| <img src="docs/screenshots/owlet-desktop-workflow.gif" width="620" alt="Windows desktop workflow with the dashboard shrinking to Mini Mode and staying visible while the user works and switches desktops."> | <img src="docs/screenshots/owlet-mobile-workflow.gif" width="205" alt="iPhone workflow from opening the dashboard in Safari to installing it and receiving an illustrated test notification."> |
 
-<sub>Separate sample-data loops. The Windows workspaces, iPhone install steps, and lock screen are illustrated. No live readings or notifications were used.</sub>
+<sub>Sample data. The Windows workspace is composited, and the iPhone system screens are illustrated.</sub>
 
 **Choose how you run it:**
 
