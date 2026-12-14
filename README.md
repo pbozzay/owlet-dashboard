@@ -2,6 +2,10 @@
 
 See live readings, keep your own history, and explore sleep and oxygen trends from an Owlet Dream Sock or Smart Sock.
 
+<img src="docs/screenshots/owlet-dashboard-demo.gif" width="1000" alt="10-second sample-data demo: mobile Today and Tonight dashboards, the full Windows dashboard, and the floating Mini Mode card showing a simulated low-battery alert.">
+
+<sub>Mobile web app → Windows dashboard → always-on-top Mini Mode. All readings are simulated.</sub>
+
 **Choose how you run it:**
 
 - **Standalone desktop app:** Install on Windows and collect directly on your PC. No Docker or separate server needed. Try the sample dashboard before connecting a sock.
