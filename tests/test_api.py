@@ -844,7 +844,8 @@ async def test_pwa_assets_are_served(tmp_path):
     assert {icon["sizes"] for icon in payload["icons"]} >= {"32x32", "192x192", "512x512"}
     assert worker.status_code == 200
     assert "CACHE_NAME" in worker.text
-    assert "owlet-dashboard-v4" in worker.text
+    assert "owlet-dashboard-v5" in worker.text
+    assert "IMMUTABLE.concat(['/manifest.webmanifest'])" in worker.text
     assert "networkFirst" in worker.text     # styles/scripts/navigations must not be served cache-first
     assert "/favicon.ico" in worker.text
     assert "/logo.svg" in worker.text
@@ -1652,3 +1653,17 @@ async def test_poller_stop_is_bounded_when_read_hangs():
 
     # let the shielded task unwind so it doesn't leak into other tests
     await asyncio.sleep(2.5)
+
+
+def test_login_only_offers_web_install_on_web():
+    from app.auth_pages import login_page
+
+    web = login_page()
+    assert 'rel="manifest" href="/manifest.webmanifest"' in web
+    assert 'id="loginInstallOffer"' in web
+    assert "navigator.serviceWorker.register('/sw.js')" in web
+    assert 'id="pushGuide"' not in web
+
+    desktop = login_page(desktop_mode=True)
+    assert 'rel="manifest"' not in desktop
+    assert 'id="loginInstallOffer"' not in desktop

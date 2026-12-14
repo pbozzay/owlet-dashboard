@@ -35,7 +35,7 @@ MANIFEST = {
 }
 
 SERVICE_WORKER_JS = """
-const CACHE_NAME = 'owlet-dashboard-v4';
+const CACHE_NAME = 'owlet-dashboard-v5';
 // Only truly immutable assets are safe to serve cache-first. Styles and
 // scripts change with every release, so they go network-first below —
 // otherwise one stale theme.css leaves the app half-styled until the
@@ -52,7 +52,8 @@ const IMMUTABLE = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(IMMUTABLE.concat(['/', '/manifest.webmanifest'])))
+      // Installing before sign-in must not cache the login redirect under /.
+      .then(cache => cache.addAll(IMMUTABLE.concat(['/manifest.webmanifest'])))
       .then(() => self.skipWaiting())
   );
 });
@@ -90,6 +91,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/api/')) return;
   if (url.pathname.startsWith('/share/')) return;
+  if (['/login', '/signup', '/onboarding'].includes(url.pathname)) return;
   if (url.pathname === '/desktop/mini') return; // same-session view, never an offline copy
 
   // Navigations are network-first: always serve the freshest shell when
