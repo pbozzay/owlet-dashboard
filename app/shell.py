@@ -1714,6 +1714,8 @@ def render_shell(
   <title>{html.escape(title)} · Owlet Dashboard</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   {THEME_RESOLVER}
   <link rel="stylesheet" href="/theme.css" />

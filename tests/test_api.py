@@ -899,7 +899,9 @@ async def test_share_link_serves_read_only_dashboard_and_api_without_basic_auth(
     assert f'const API_BASE = "/share/{token}";' in dashboard.text
     assert "Shared read-only view" in dashboard.text
     assert 'rel="manifest"' not in dashboard.text
-    assert "serviceWorker.register" in dashboard.text
+    assert "serviceWorker.register" not in dashboard.text
+    assert 'id="installOffer"' not in dashboard.text
+    assert 'id="pushGuide"' not in dashboard.text
     assert readings.status_code == 200
     assert readings.json()[0]["heart_rate"] == 120
     assert "raw" not in readings.json()[0]
