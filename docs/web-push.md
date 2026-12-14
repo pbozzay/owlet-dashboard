@@ -20,6 +20,10 @@ answers `403 BadJwtToken` to placeholder domains such as `example.test`.
 Then, on each device, open **Settings → Alerts & reports → Push notifications
 on this device**, tap **Turn on**, and use **Send test** to check it.
 
+Once push is on, choose **Sock battery (low or critical)** and **Base Station
+power loss** in Settings. Both start checked, and changes apply only to this
+device. **Send test** works even with both choices turned off.
+
 - **iPhone / iPad (iOS 16.4+)**: add the dashboard to the Home Screen first
   (Share → Add to Home Screen) and open it from that icon. The dashboard must
   be served over HTTPS.

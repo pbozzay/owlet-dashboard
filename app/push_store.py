@@ -6,6 +6,9 @@ from typing import Any
 from app.store import _WALConnection
 
 MAX_SUBSCRIPTIONS_PER_USER = 20
+PUSH_BATTERY = 1
+PUSH_BASE_POWER = 2
+PUSH_ALL_CATEGORIES = PUSH_BATTERY | PUSH_BASE_POWER
 
 
 class PushStore:
@@ -24,6 +27,7 @@ class PushStore:
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -36,10 +40,16 @@ class PushStore:
                     session_hash TEXT,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     last_success_at TEXT,
-                    last_error TEXT
+                    last_error TEXT,
+                    event_mask INTEGER NOT NULL DEFAULT 3
                 )
                 """
             )
+            cursor = await db.execute("PRAGMA table_info(push_subscriptions)")
+            if "event_mask" not in {row[1] for row in await cursor.fetchall()}:
+                await db.execute(
+                    f"ALTER TABLE push_subscriptions ADD COLUMN event_mask INTEGER NOT NULL DEFAULT {PUSH_ALL_CATEGORIES}"
+                )
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)"
             )
@@ -91,9 +101,11 @@ class PushStore:
                     auth=excluded.auth,
                     label=excluded.label,
                     session_hash=excluded.session_hash,
-                    last_error=NULL
+                    last_error=NULL,
+                    event_mask=CASE WHEN push_subscriptions.user_id=excluded.user_id
+                                    THEN push_subscriptions.event_mask ELSE ? END
                 """,
-                (user_id, endpoint, p256dh, auth, label, session_hash),
+                (user_id, endpoint, p256dh, auth, label, session_hash, PUSH_ALL_CATEGORIES),
             )
             await db.commit()
         return True
@@ -125,11 +137,21 @@ class PushStore:
         await self.init()
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+                "SELECT endpoint, p256dh, auth, event_mask FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
                 (endpoint, user_id),
             )
             row = await cursor.fetchone()
         return _subscription_info(row) if row else None
+
+    async def set_event_mask(self, endpoint: str, *, user_id: int, event_mask: int) -> bool:
+        await self.init()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "UPDATE push_subscriptions SET event_mask = ? WHERE endpoint = ? AND user_id = ?",
+                (event_mask, endpoint, user_id),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
 
     async def subscriptions_for_account(self, account_id: int) -> list[dict[str, Any]]:
         """Devices of the user who owns this Owlet account — nobody else's."""
@@ -137,7 +159,7 @@ class PushStore:
         async with self._connect() as db:
             cursor = await db.execute(
                 """
-                SELECT s.endpoint, s.p256dh, s.auth
+                SELECT s.endpoint, s.p256dh, s.auth, s.event_mask
                 FROM push_subscriptions s
                 JOIN accounts a ON a.user_id = s.user_id
                 WHERE a.id = ?
@@ -147,6 +169,19 @@ class PushStore:
             )
             rows = await cursor.fetchall()
         return [_subscription_info(row) for row in rows]
+
+    async def allows_category(self, account_id: int, endpoint: str, category: int) -> bool:
+        await self.init()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                SELECT 1 FROM push_subscriptions s
+                JOIN accounts a ON a.user_id = s.user_id
+                WHERE a.id = ? AND s.endpoint = ? AND (s.event_mask & ?) != 0
+                """,
+                (account_id, endpoint, category),
+            )
+            return await cursor.fetchone() is not None
 
     async def count_for_user(self, user_id: int) -> int:
         await self.init()
@@ -200,4 +235,4 @@ class PushStore:
 
 
 def _subscription_info(row) -> dict[str, Any]:
-    return {"endpoint": row[0], "keys": {"p256dh": row[1], "auth": row[2]}}
+    return {"endpoint": row[0], "keys": {"p256dh": row[1], "auth": row[2]}, "event_mask": row[3]}

@@ -37,7 +37,7 @@ from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
 from app.push import PushService, is_allowed_endpoint
-from app.push_store import PushStore
+from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PushStore
 from app.pwa import MANIFEST, SERVICE_WORKER_JS
 from app.quality import is_offline_reading
 from app.ratelimit import RateLimiter
@@ -1046,6 +1046,9 @@ def create_app(
             "public_key": push.public_key if push.available else None,
         }
 
+    def _push_preferences(mask: int) -> dict[str, bool]:
+        return {"battery": bool(mask & PUSH_BATTERY), "base_power": bool(mask & PUSH_BASE_POWER)}
+
     def _push_endpoint(payload: dict[str, object]) -> str:
         endpoint = str(payload.get("endpoint") or "").strip()
         if len(endpoint) > 2048 or not is_allowed_endpoint(endpoint):
@@ -1079,7 +1082,23 @@ def create_app(
         )
         if not saved:
             raise HTTPException(status_code=409, detail="Too many devices; remove one first")
-        return {"ok": True}
+        info = await push.store.get_subscription(endpoint, user_id=user["id"])
+        if info is None:
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        return {"ok": True, **_push_preferences(info["event_mask"])}
+
+    @app.post("/api/push/preferences")
+    async def push_preferences(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):
+        if not push.available:
+            raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
+        endpoint = _push_endpoint(payload)
+        battery, base_power = payload.get("battery"), payload.get("base_power")
+        if not isinstance(battery, bool) or not isinstance(base_power, bool):
+            raise HTTPException(status_code=422, detail="Both alert choices must be true or false")
+        mask = (PUSH_BATTERY if battery else 0) | (PUSH_BASE_POWER if base_power else 0)
+        if not await push.store.set_event_mask(endpoint, user_id=user["id"], event_mask=mask):
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        return {"ok": True, **_push_preferences(mask)}
 
     @app.post("/api/push/unsubscribe")
     async def push_unsubscribe(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):

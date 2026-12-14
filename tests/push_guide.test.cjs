@@ -9,7 +9,7 @@ const setup = source.slice(source.indexOf('  function isInstalledWebApp() {'),
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function boot({installed = true, ios = false, native = false, supported = true,
-    server = true, denied = false, subscribed = false, stored = new Map()} = {}) {
+    server = true, denied = false, subscribed = false, failSave = false, stored = new Map()} = {}) {
   const ids = {};
   const requests = [];
   let permissions = 0;
@@ -36,9 +36,14 @@ async function boot({installed = true, ios = false, native = false, supported = 
     document: {querySelectorAll: () => []},
     localStorage: {getItem: key => stored.get(key), setItem: (key, val) => stored.set(key, val)},
     byId: element, tauriInvoke: () => native, atob,
-    fetch: async url => {
+    fetch: async (url, options) => {
       requests.push(url);
-      return {ok: true, json: async () => ({enabled: server, public_key: 'AQ', oxygen_alerts: false})};
+      if (url.endsWith('/preferences')) {
+        const optionsBody = JSON.parse(options.body);
+        if (failSave) return {ok:false, status:503, json:async()=>({})};
+        return {ok:true, json:async()=>optionsBody};
+      }
+      return {ok: true, json: async () => ({enabled: server, public_key: 'AQ', battery:true, base_power:true})};
     }
   });
   await settle();
@@ -138,4 +143,23 @@ test('Mobile install tip shows only once even if the dialog is closed by Escape'
   assert.equal(app.byId('installOffer').open, true);
   app.byId('installOffer').close();
   assert.equal(installBoot({platform:'iPhone', stored}).byId('installOffer').open, false);
+});
+
+test('Push choices persist independently and restore confirmed values on save failure', async () => {
+  for (const failSave of [false, true]) {
+    const app = await boot({subscribed:true, failSave});
+    assert.equal(app.element('pushChoices').hidden, false);
+    const battery = app.element('pushBatteryChoice');
+    const power = app.element('pushPowerChoice');
+    assert.equal(battery.checked, true);
+    assert.equal(power.checked, true);
+    battery.checked = false;
+    app.element('pushChoices').change();
+    assert.equal(app.element('pushChoices').disabled, true);
+    await settle();
+    assert.equal(app.requests.at(-1), '/api/push/preferences');
+    assert.equal(battery.checked, failSave);
+    assert.equal(power.checked, true);
+    assert.equal(app.element('pushChoices').disabled, false);
+  }
 });

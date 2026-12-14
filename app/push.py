@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from app.push_store import PushStore
+from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PushStore
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +289,11 @@ class PushService:
             return
         if not self._is_current(job.recorded_at):
             return
-        subscriptions = await self.store.subscriptions_for_account(job.account_id)
+        category = PUSH_BASE_POWER if job.event_type == "lost_power" else PUSH_BATTERY
+        subscriptions = [
+            sub for sub in await self.store.subscriptions_for_account(job.account_id)
+            if sub["event_mask"] & category
+        ]
         if not subscriptions:
             return
         if not await self.store.claim_delivery(
@@ -302,7 +306,7 @@ class PushService:
             return
         payload = _payload(PUSH_EVENTS[job.event_type], tag=f"owlet-{job.event_type}")
         for subscription in subscriptions:
-            await self._send(subscription, payload)
+            await self._send(subscription, payload, policy=(job.account_id, category))
 
     async def send_test(self, subscription: dict[str, Any]) -> str:
         """One immediate test push to a single device. Returns 'sent', 'gone',
@@ -311,11 +315,17 @@ class PushService:
             return "failed"
         return await self._send(subscription, _payload(TEST_BODY, tag="owlet-test"), retries=False)
 
-    async def _send(self, subscription: dict[str, Any], payload: str, *, retries: bool = True) -> str:
+    async def _send(
+        self, subscription: dict[str, Any], payload: str, *, retries: bool = True,
+        policy: tuple[int, int] | None = None,
+    ) -> str:
         assert self.transport is not None
         endpoint = subscription["endpoint"]
         delays = RETRY_DELAYS if retries else ()
         for attempt in range(len(delays) + 1):
+            # Honor an opt-out or sign-out while delivery was queued or retrying.
+            if policy and not await self.store.allows_category(policy[0], endpoint, policy[1]):
+                return "skipped"
             try:
                 await self.transport(subscription, payload, ttl=TTL_SECONDS)
             except PushGone:

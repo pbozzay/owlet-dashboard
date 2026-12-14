@@ -641,7 +641,9 @@ SHELL_JS = """<script>
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
     if (!row || !toggle || !test || tauriInvoke()) return;
-    var publicKey = null;
+    var publicKey = null, savedChoices = null;
+    var choices = byId('pushChoices'), batteryChoice = byId('pushBatteryChoice');
+    var powerChoice = byId('pushPowerChoice'), choiceStatus = byId('pushChoiceStatus');
     var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
     var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
     var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false;
@@ -688,7 +690,19 @@ SHELL_JS = """<script>
     function current() {
       return registration().then(function (reg) { return reg.pushManager.getSubscription(); });
     }
+    function showChoices(saved) {
+      if (!choices || !batteryChoice || !powerChoice) return;
+      savedChoices = saved && typeof saved.battery === 'boolean' &&
+        typeof saved.base_power === 'boolean' ? saved : null;
+      choices.hidden = !savedChoices;
+      choices.disabled = !savedChoices;
+      if (savedChoices) {
+        batteryChoice.checked = savedChoices.battery;
+        powerChoice.checked = savedChoices.base_power;
+      }
+    }
     function show(subscribed) {
+      if (!subscribed) showChoices(null);
       toggle.textContent = subscribed ? 'Turn off' : 'Turn on';
       toggle.classList.toggle('active', !!subscribed);
       test.hidden = !subscribed;
@@ -765,7 +779,9 @@ SHELL_JS = """<script>
         current().then(function (sub) {
           show(sub);
           maybeOfferGuide(sub);
-          if (sub) post('/api/push/subscribe', sub.toJSON()).catch(function () {});
+          if (sub) post('/api/push/subscribe', sub.toJSON()).then(showChoices).catch(function () {
+            say('Could not load the saved alert choices. Reload to try again.');
+          });
         }).catch(function () { show(null); });
       }).catch(function () {});
     function enablePush() {
@@ -777,8 +793,9 @@ SHELL_JS = """<script>
         return registration().then(function (reg) {
           return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
         }).then(function (created) {
-          return post('/api/push/subscribe', created.toJSON()).then(function () {
+          return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
             show(created);
+            showChoices(saved);
           }, function (error) {
             // Don't leave a browser subscription the server refused.
             return created.unsubscribe().then(function () { throw error; });
@@ -821,6 +838,33 @@ SHELL_JS = """<script>
       });
     }
     test.addEventListener('click', sendTest);
+    if (choices && batteryChoice && powerChoice) {
+      choices.addEventListener('change', function () {
+        if (!savedChoices || choices.disabled) return;
+        var previous = savedChoices;
+        var next = { battery: batteryChoice.checked, base_power: powerChoice.checked };
+        choices.disabled = true;
+        toggle.disabled = true;
+        if (choiceStatus) choiceStatus.textContent = 'Saving alert choices...';
+        current().then(function (sub) {
+          if (!sub) { show(null); return null; }
+          next.endpoint = sub.endpoint;
+          return post('/api/push/preferences', next).then(function (saved) {
+            showChoices(saved);
+            if (choiceStatus) choiceStatus.textContent = 'Alert choices saved.';
+          });
+        }).catch(function (error) {
+          return forgetIfGone(error).then(function (gone) {
+            if (gone) return;
+            showChoices(previous);
+            if (choiceStatus) choiceStatus.textContent = 'Could not save. Please try again.';
+          });
+        }).finally(function () {
+          choices.disabled = !savedChoices;
+          toggle.disabled = Notification.permission === 'denied';
+        });
+      });
+    }
     if (guideAction && guideSkip) {
       guideSkip.addEventListener('click', dismissGuide);
       guideAction.addEventListener('click', function () {
@@ -1935,6 +1979,13 @@ def render_shell(
                 <button type="button" id="pushToggle">Turn on</button>
                 <button type="button" id="pushTest" hidden>Send test</button>
               </div>
+              <fieldset id="pushChoices" class="push-choices" hidden disabled>
+                <legend>Send me phone alerts for</legend>
+                <label><input type="checkbox" id="pushBatteryChoice"> Sock battery (low or critical)</label>
+                <label><input type="checkbox" id="pushPowerChoice"> Base Station power loss</label>
+                <small id="pushChoiceStatus" aria-live="polite"></small>
+                <small>These choices apply to this device only. Keep Owlet's own alerts on.</small>
+              </fieldset>
             </div>
             <div class="set-row">
               <div class="set-lab"><b>Oxygen colour thresholds</b><small id="o2TierHint">Where an oxygen

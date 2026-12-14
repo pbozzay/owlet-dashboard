@@ -730,3 +730,74 @@ async def test_narrowing_push_keeps_existing_subscriptions(tmp_path):
     assert await current.get_subscription(ENDPOINT, user_id=42) is not None
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT oxygen_alerts FROM push_subscriptions").fetchone() == (1,)
+
+@pytest.mark.asyncio
+async def test_push_preferences_filter_each_device_and_do_not_filter_test(bundle):
+    user, account, phone = await owner_with_device(bundle)
+    laptop_endpoint = "https://fcm.googleapis.com/fcm/send/laptop"
+    laptop = client_for(bundle["app"], await _second_session(bundle, user))
+    _other, _other_account, outsider = await owner_with_device(
+        bundle, "other@example.test", "https://fcm.googleapis.com/fcm/send/other"
+    )
+    path = "/api/push/preferences"
+    sub = "/api/push/subscribe"
+    assert laptop.post(sub, json={"endpoint": laptop_endpoint, "keys": KEYS}).json() == {
+        "ok": True, "battery": True, "base_power": True,
+    }
+    power_only = {"endpoint": ENDPOINT, "battery": False, "base_power": True}
+    assert outsider.post(path, json=power_only).status_code == 404
+    assert phone.post(path, json={**power_only, "battery": "false"}).status_code == 422
+    assert phone.post(path, json=power_only).json() == {
+        "ok": True, "battery": False, "base_power": True,
+    }
+    assert phone.post(sub, json={"endpoint": ENDPOINT, "keys": KEYS}).json()["battery"] is False
+    assert laptop.post(path, json={
+        "endpoint": laptop_endpoint, "battery": True, "base_power": False,
+    }).status_code == 200
+
+    await collect(bundle, account, reading(NOW, low_battery=True, lost_power_alert=True))
+    assert {(e, p["tag"]) for e, p, _ttl in bundle["transport"].sent} == {
+        (laptop_endpoint, "owlet-low_battery"), (ENDPOINT, "owlet-lost_power"),
+    }
+    await collect(bundle, account, reading(NOW, low_battery=False,
+                                         serial="OTHER-SOCK", critical_battery_alert=True))
+    assert bundle["transport"].sent[-1][0] == laptop_endpoint
+    assert phone.post(path, json={**power_only, "base_power": False}).status_code == 200
+    assert phone.post("/api/push/test", json={"endpoint": ENDPOINT}).status_code == 200
+    assert bundle["transport"].sent[-1][0] == ENDPOINT
+    assert bundle["transport"].sent[-1][1]["tag"] == "owlet-test"
+
+
+@pytest.mark.asyncio
+async def test_push_preference_migration_defaults_existing_devices_on(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "preference-old.sqlite"
+    source = PushStore(path)
+    assert await source.save_subscription(
+        9, endpoint=ENDPOINT, p256dh=KEYS["p256dh"], auth=KEYS["auth"]
+    )
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE push_subscriptions DROP COLUMN event_mask")
+    migrated = PushStore(path)
+    device = await migrated.get_subscription(ENDPOINT, user_id=9)
+    assert device is not None and device["event_mask"] == 3
+
+@pytest.mark.asyncio
+async def test_battery_retry_stops_if_device_turns_battery_off(bundle):
+    user, account, _phone = await owner_with_device(bundle)
+    attempts = []
+    service = bundle["push"]
+
+    async def fail_first(subscription, _payload, *, ttl):
+        attempts.append(subscription["endpoint"])
+        if len(attempts) == 1:
+            raise PushTemporaryError("test network outage")
+
+    async def opt_out_during_retry(_seconds):
+        await bundle["push_store"].set_event_mask(ENDPOINT, user_id=user["id"], event_mask=2)
+
+    service.transport = fail_first
+    service._sleep = opt_out_during_retry
+    await collect(bundle, account, reading(NOW, low_battery=True))
+    assert attempts == [ENDPOINT]
