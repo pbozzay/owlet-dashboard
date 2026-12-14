@@ -23,9 +23,10 @@ Once push is on, choose the categories for that device:
 - **Owlet low or critical oxygen** starts unchecked. These messages are based only
   on Owlet's alert flags, not on brief chart dips or dashboard thresholds.
 - **Monitoring interrupted** starts unchecked. It covers an Owlet-reported sock-off
-  or disconnect that lasts at least a minute. Reconnecting or docking the sock
-  cancels a pending alert. It cannot detect outages that prevent Owlet from
-  reporting any status or stop the dashboard from running.
+  or disconnect. It can send immediately on a new report, but skips it if the
+  sock has already reconnected or been docked before the queued push goes out.
+  It cannot detect outages that prevent Owlet from reporting any status or stop
+  the dashboard from running.
 
 **Send test** is independent of those choices. After a Home Screen setup test,
 **Configure notifications** opens these settings directly.
@@ -41,9 +42,11 @@ Once push is on, choose the categories for that device:
 - **Limits**: delivery depends on Apple's/Google's/Mozilla's push services and
   on the device's notification and Focus settings, so it is best-effort: a
   push can be late or never arrive, and silence from the dashboard does not
-  mean everything is fine. Most events are announced at most once every 30
-  minutes per sock (5 minutes for each Owlet oxygen alert type), and only while
-  they are current (within 5 minutes). If the
+  mean everything is fine. There is no fixed wait on the first report. Per sock, repeat pushes
+  are capped at one every 2 minutes for oxygen (low and critical share a limit),
+  5 minutes for monitoring interruptions, and 30 minutes for the other event
+  types. A new event is required after the repeat interval; alerts are not
+  re-sent on a timer. Only current events (within 5 minutes) can send. If the
   dashboard itself is down, it cannot send anything.
 - **Key**: the server creates a VAPID key at `<data dir>/vapid_private.pem`
   (mode 0600) on first use. Keep it with your data backups and out of Git;

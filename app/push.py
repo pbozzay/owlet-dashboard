@@ -51,8 +51,8 @@ EVENT_CATEGORY = {
     "monitoring_interrupted": PUSH_MONITORING,
 }
 INTERRUPTION_EVENTS = frozenset({"sock_off", "sock_disconnected"})
-INTERRUPTION_CONFIRM_SECONDS = 60.0
-OXYGEN_COOLDOWN_SECONDS = 5 * 60
+OXYGEN_COOLDOWN_SECONDS = 2 * 60
+INTERRUPTION_COOLDOWN_SECONDS = 5 * 60
 # When both start in the same reading, only the more serious one is announced.
 SUPERSEDED_BY: dict[str, str] = {
     "low_battery": "critical_battery", "low_oxygen": "critical_oxygen",
@@ -100,7 +100,6 @@ class _Job:
     device_serial: str
     event_type: str
     recorded_at: str
-    not_before: float = 0.0
 
 
 def is_allowed_endpoint(endpoint: str) -> bool:
@@ -214,8 +213,6 @@ class PushService:
         self._clock = clock
         self._sleep = sleep
         self._queue: asyncio.Queue[_Job] = asyncio.Queue(maxsize=queue_size)
-        self._waiting: list[_Job] = []
-        self._max_waiting = queue_size
         self.interruption_active: Callable[[int, str, str], Awaitable[bool]] | None = None
 
     @classmethod
@@ -272,9 +269,7 @@ class PushService:
                     continue
                 if (event.device_serial, SUPERSEDED_BY.get(event_type)) in started:
                     continue
-                not_before = (self._clock() + INTERRUPTION_CONFIRM_SECONDS
-                              if event_type == "monitoring_interrupted" else 0.0)
-                job = _Job(int(account_id), event.device_serial, event_type, event.recorded_at, not_before)
+                job = _Job(int(account_id), event.device_serial, event_type, event.recorded_at)
                 try:
                     self._queue.put_nowait(job)
                 except asyncio.QueueFull:
@@ -282,60 +277,27 @@ class PushService:
         except Exception:
             logger.exception("could not queue push events")
 
-    def _pop_due(self) -> _Job | None:
-        now = self._clock()
-        for index, job in enumerate(self._waiting):
-            if job.not_before <= now:
-                return self._waiting.pop(index)
-        return None
-
-    def _park(self, job: _Job) -> None:
-        if len(self._waiting) < self._max_waiting:
-            self._waiting.append(job)
-        else:
-            logger.warning("push confirmation queue full; dropping %s", job.event_type)
-
     async def run(self) -> None:
-        """Wait for interruptions without blocking immediate alerts."""
+        """Send newly reported events without a fixed confirmation delay."""
         while True:
-            job = self._pop_due()
-            queued = job is None
-            if queued:
-                try:
-                    if self._waiting:
-                        remaining = min(item.not_before for item in self._waiting) - self._clock()
-                        job = await asyncio.wait_for(self._queue.get(), max(0.01, remaining))
-                    else:
-                        job = await self._queue.get()
-                except TimeoutError:
-                    continue
-            assert job is not None
+            job = await self._queue.get()
             try:
-                if job.not_before > self._clock():
-                    self._park(job)
-                else:
-                    await self._deliver(job)
+                await self._deliver(job)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("push delivery failed for %s", job.event_type)
             finally:
-                if queued:
-                    self._queue.task_done()
+                self._queue.task_done()
 
     async def drain(self) -> None:
-        """Process due work using the injected clock (tests only)."""
+        """Process queued work using the injected clock (tests only)."""
         while not self._queue.empty():
             job = self._queue.get_nowait()
             try:
-                if job.not_before > self._clock():
-                    self._park(job)
-                else:
-                    await self._deliver(job)
+                await self._deliver(job)
             finally:
                 self._queue.task_done()
-        while (job := self._pop_due()) is not None:
-            await self._deliver(job)
 
     def _is_current(self, recorded_at: str) -> bool:
         try:
@@ -362,12 +324,19 @@ class PushService:
         ]
         if not subscriptions:
             return
+        # Apple transports individual alerts, but the per-sock repeat guard
+        # shares a clock across Owlet low and critical oxygen reports.
+        cooldown_key, cooldown = job.event_type, COOLDOWN_SECONDS
+        if category == PUSH_OXYGEN:
+            cooldown_key, cooldown = "oxygen", OXYGEN_COOLDOWN_SECONDS
+        elif category == PUSH_MONITORING:
+            cooldown = INTERRUPTION_COOLDOWN_SECONDS
         if not await self.store.claim_delivery(
             job.account_id,
             job.device_serial,
-            job.event_type,
+            cooldown_key,
             now=self._clock(),
-            cooldown_seconds=OXYGEN_COOLDOWN_SECONDS if category == PUSH_OXYGEN else COOLDOWN_SECONDS,
+            cooldown_seconds=cooldown,
         ):
             return
         payload = _payload(PUSH_EVENTS[job.event_type], tag=f"owlet-{job.event_type}")

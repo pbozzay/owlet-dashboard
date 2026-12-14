@@ -2013,8 +2013,8 @@ def render_shell(
                 <label><input type="checkbox" id="pushOxygenChoice"> Owlet low or critical oxygen</label>
                 <label><input type="checkbox" id="pushMonitoringChoice"> Monitoring interrupted</label>
                 <small id="pushChoiceStatus" aria-live="polite"></small>
-                <small>Monitoring interruption must last a minute. These choices apply to this device only.
-                  Push can be late or missed; keep Owlet's own alerts on.</small>
+                <small>These choices apply to this device only. Repeats are limited to every 2 minutes
+                  for oxygen and 5 minutes for interruptions. Keep Owlet's own alerts on; push can be late or missed.</small>
               </fieldset>
             </div>
             <div class="set-row">
