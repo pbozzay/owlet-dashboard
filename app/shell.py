@@ -644,10 +644,19 @@ SHELL_JS = """<script>
     return navigator.standalone === true ||
       (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   }
+  function isAppleMobileBrowser() {
+    return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function isInstalledMobileWebApp() {
+    return isInstalledWebApp() &&
+      (isAppleMobileBrowser() || /Android/.test(navigator.userAgent));
+  }
   (function setUpPush() {
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
-    if (!row || !toggle || !test || tauriInvoke()) return;
+    if (!row || !toggle || !test || tauriInvoke() || window.__OWLET_APP_VERSION__ ||
+        window.__OWLET_SAMPLE_DATA__ || !isInstalledMobileWebApp()) return;
     var publicKey = null, savedChoices = null;
     var choices = byId('pushChoices'), choiceStatus = byId('pushChoiceStatus');
     var choiceInputs = {
@@ -1046,8 +1055,7 @@ SHELL_JS = """<script>
   var installOffer = byId('installOffer'), installOfferButton = byId('installOfferButton');
   var installOfferHint = byId('installOfferHint');
   var installOfferKey = 'owlet-mobile-install-tip-seen', installOfferDismissed = false;
-  var appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var appleMobile = isAppleMobileBrowser();
   var android = /Android/.test(navigator.userAgent);
   var canInstallWebApp = window.isSecureContext && 'serviceWorker' in navigator &&
     !tauriInvoke() && !window.__OWLET_SAMPLE_DATA__ && !isInstalledWebApp();

@@ -8,8 +8,9 @@ const setup = source.slice(source.indexOf('  function isInstalledWebApp() {'),
   source.indexOf('  // Two colour tiers.'));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function boot({installed = true, ios = false, native = false, supported = true,
-    server = true, denied = false, subscribed = false, failSave = false, stored = new Map()} = {}) {
+async function boot({installed = true, ios = false, native = false, supported = true, mobile = true,
+    ipadDesktopUA = false, nativeMarker = false, server = true, denied = false,
+    subscribed = false, failSave = false, stored = new Map()} = {}) {
   const ids = {};
   const requests = [];
   const openedSettings = [];
@@ -29,11 +30,14 @@ async function boot({installed = true, ios = false, native = false, supported = 
   }};
   const notification = {permission: denied ? 'denied' : 'default',
     requestPermission() { permissions++; this.permission = 'granted'; return Promise.resolve('granted'); }};
-  const window = {matchMedia: () => ({matches: installed && !ios})};
+  const window = {matchMedia: () => ({matches: installed && !ios}),
+    __OWLET_APP_VERSION__: nativeMarker ? 'preview' : undefined};
   if (supported) { window.PushManager = {}; window.Notification = notification; }
   vm.runInNewContext(setup, {
     window, Notification: notification,
-    navigator: {standalone: ios && installed, userAgent: ios ? 'iPhone' : 'Android',
+    navigator: {standalone: ios && installed,
+      userAgent: ipadDesktopUA || !mobile ? 'Desktop browser' : (ios ? 'iPhone' : 'Android'),
+      platform: ipadDesktopUA ? 'MacIntel' : '', maxTouchPoints: ipadDesktopUA ? 5 : 0,
       serviceWorker: {register: async () => reg, ready: Promise.resolve(reg)}},
     document: {querySelectorAll: () => []},
     localStorage: {getItem: key => stored.get(key), setItem: (key, val) => stored.set(key, val)},
@@ -53,6 +57,21 @@ async function boot({installed = true, ios = false, native = false, supported = 
   await settle();
   return {element, requests, openedSettings, permissions: () => permissions};
 }
+
+test('push settings and walkthrough are absent outside installed mobile apps', async () => {
+  for (const flags of [
+    {installed:false}, {ios:true, installed:false}, {native:true},
+    {nativeMarker:true}, {mobile:false, installed:false}, {mobile:false, installed:true},
+  ]) {
+    const app = await boot(flags);
+    assert.equal(app.element('pushRow').hidden, true, JSON.stringify(flags));
+    assert.equal(app.element('pushGuide').hidden, true, JSON.stringify(flags));
+    assert.deepEqual(app.requests, []);
+  }
+  const ipad = await boot({ipadDesktopUA:true, mobile:false});
+  assert.equal(ipad.element('pushRow').hidden, false);
+  assert.equal(ipad.element('pushGuide').hidden, false);
+});
 
 test('guide appears only for eligible standalone sessions, including iOS', async () => {
   for (const flags of [{installed: false}, {native: true}, {denied: true},
@@ -110,7 +129,8 @@ function installBoot({platform = 'desktop', installed = false, native = false,
   };
   vm.runInNewContext(installCode, {
     byId, document: {body: {style: {}}}, closeProfile() {},
-    isInstalledWebApp: () => installed, tauriInvoke: () => native,
+    isInstalledWebApp: () => installed, isAppleMobileBrowser: () => platform === 'iPhone',
+    tauriInvoke: () => native,
     navigator: {userAgent: platform, serviceWorker: {
       async register() {workers++;}
     }},
