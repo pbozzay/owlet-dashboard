@@ -137,9 +137,13 @@ self.addEventListener('push', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async list => {
+      const dashboardRoutes = new Set(['/', '/night', '/rhythms', '/data']);
       for (const client of list) {
-        if ('focus' in client) return client.focus();
+        const url = new URL(client.url);
+        if (url.origin !== self.location.origin || !dashboardRoutes.has(url.pathname) ||
+            typeof client.focus !== 'function') continue;
+        try { return await client.focus(); } catch (_) { /* tab closed while focusing */ }
       }
       return self.clients.openWindow('/');
     })
