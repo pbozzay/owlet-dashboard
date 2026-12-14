@@ -9,7 +9,7 @@ const setup = source.slice(source.indexOf('  function isInstalledWebApp() {'),
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function boot({installed = true, ios = false, native = false, supported = true, mobile = true,
-    ipadDesktopUA = false, nativeMarker = false, server = true, denied = false,
+    ipadDesktopUA = false, nativeMarker = false, secure = true, server = true, denied = false,
     subscribed = false, failSave = false, stored = new Map()} = {}) {
   const ids = {};
   const requests = [];
@@ -30,7 +30,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
   }};
   const notification = {permission: denied ? 'denied' : 'default',
     requestPermission() { permissions++; this.permission = 'granted'; return Promise.resolve('granted'); }};
-  const window = {matchMedia: () => ({matches: installed && !ios}),
+  const window = {matchMedia: () => ({matches: installed && !ios}), isSecureContext: secure,
     __OWLET_APP_VERSION__: nativeMarker ? 'preview' : undefined};
   if (supported) { window.PushManager = {}; window.Notification = notification; }
   vm.runInNewContext(setup, {
@@ -58,10 +58,10 @@ async function boot({installed = true, ios = false, native = false, supported = 
   return {element, requests, openedSettings, permissions: () => permissions};
 }
 
-test('push settings and walkthrough are absent outside installed mobile apps', async () => {
+test('push settings are hidden for mobile tabs, native, insecure and unsupported contexts', async () => {
   for (const flags of [
     {installed:false}, {ios:true, installed:false}, {native:true},
-    {nativeMarker:true}, {mobile:false, installed:false}, {mobile:false, installed:true},
+    {nativeMarker:true}, {mobile:false, secure:false}, {mobile:false, supported:false},
   ]) {
     const app = await boot(flags);
     assert.equal(app.element('pushRow').hidden, true, JSON.stringify(flags));
@@ -71,6 +71,26 @@ test('push settings and walkthrough are absent outside installed mobile apps', a
   const ipad = await boot({ipadDesktopUA:true, mobile:false});
   assert.equal(ipad.element('pushRow').hidden, false);
   assert.equal(ipad.element('pushGuide').hidden, false);
+});
+
+test('supported desktop web has manual settings in tabs and installed PWAs, without onboarding', async () => {
+  for (const installed of [false, true]) {
+    const app = await boot({mobile:false, installed});
+    assert.equal(app.element('pushRow').hidden, false);
+    assert.equal(app.element('pushGuide').hidden, true);
+    assert.deepEqual(app.requests, ['/api/push/config']);
+    assert.equal(app.permissions(), 0);
+  }
+});
+
+test('desktop permission request starts directly in the settings click', async () => {
+  const app = await boot({mobile:false, installed:false});
+  app.element('pushToggle').click();
+  assert.equal(app.permissions(), 1);
+  await settle();
+  assert.equal(app.requests.at(-1), '/api/push/subscribe');
+  assert.equal(app.element('pushChoices').hidden, false);
+  assert.equal(app.element('pushGuide').hidden, true);
 });
 
 test('guide appears only for eligible standalone sessions, including iOS', async () => {

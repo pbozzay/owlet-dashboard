@@ -648,15 +648,20 @@ SHELL_JS = """<script>
     return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   }
+  function isMobileBrowser() {
+    return isAppleMobileBrowser() || /Android/.test(navigator.userAgent) ||
+      (navigator.userAgentData && (navigator.userAgentData.mobile ||
+        navigator.userAgentData.platform === 'Android'));
+  }
   function isInstalledMobileWebApp() {
-    return isInstalledWebApp() &&
-      (isAppleMobileBrowser() || /Android/.test(navigator.userAgent));
+    return isInstalledWebApp() && isMobileBrowser();
   }
   (function setUpPush() {
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
     if (!row || !toggle || !test || tauriInvoke() || window.__OWLET_APP_VERSION__ ||
-        window.__OWLET_SAMPLE_DATA__ || !isInstalledMobileWebApp()) return;
+        window.__OWLET_SAMPLE_DATA__ || !window.isSecureContext || !supported() ||
+        (isMobileBrowser() && !isInstalledMobileWebApp())) return;
     var publicKey = null, savedChoices = null;
     var choices = byId('pushChoices'), choiceStatus = byId('pushChoiceStatus');
     var choiceInputs = {
@@ -679,7 +684,7 @@ SHELL_JS = """<script>
     }
     function maybeOfferGuide(subscribed) {
       if (!guide || subscribed || guideDismissed || Notification.permission === 'denied') return;
-      if (!isInstalledWebApp()) return;
+      if (!isInstalledMobileWebApp()) return;
       try { if (localStorage.getItem(guideKey) === '1') return; } catch (_) {}
       guide.hidden = false;
     }
@@ -784,27 +789,23 @@ SHELL_JS = """<script>
         if (!config.enabled || !config.public_key) return;
         publicKey = config.public_key;
         row.hidden = false;
-        if (!supported()) {
-          toggle.disabled = true;
-          var ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
-          say(ios
-            ? 'On iPhone and iPad, first add this dashboard to your Home Screen (Share, then Add to Home Screen) and open it from there.'
-            : 'This browser does not support push notifications.');
-          return;
-        }
         if (Notification.permission === 'denied') {
           toggle.disabled = true;
           say('Notifications are blocked for this site. Allow them in your browser or system settings, then reload.');
           return;
         }
-        // Re-send an existing subscription so the server copy can't drift.
+        // Know whether this click will enable or disable before accepting it.
+        // Requesting notification permission must start from the user gesture.
+        toggle.disabled = true;
         current().then(function (sub) {
           show(sub);
           maybeOfferGuide(sub);
           if (sub) post('/api/push/subscribe', sub.toJSON()).then(showChoices).catch(function () {
             say('Could not load the saved alert choices. Reload to try again.');
           });
-        }).catch(function () { show(null); });
+        }).catch(function () { show(null); }).finally(function () {
+          toggle.disabled = Notification.permission === 'denied';
+        });
       }).catch(function () {});
     function enablePush() {
       return Notification.requestPermission().then(function (permission) {
@@ -827,20 +828,19 @@ SHELL_JS = """<script>
     }
     toggle.addEventListener('click', function () {
       toggle.disabled = true;
-      current().then(function (sub) {
-        if (sub) {
-          var endpoint = sub.endpoint;
-          return sub.unsubscribe().then(function () {
-            return post('/api/push/unsubscribe', { endpoint: endpoint });
-          }).then(function () {
-            dismissGuide();
-            show(null);
-          });
-        }
-        return enablePush();
-      }).catch(function (error) {
+      var change = guideOn ? current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        var endpoint = sub.endpoint;
+        return sub.unsubscribe().then(function () {
+          return post('/api/push/unsubscribe', { endpoint: endpoint });
+        }).then(function () {
+          dismissGuide();
+          show(null);
+        });
+      }) : enablePush();
+      change.catch(function (error) {
         say('Could not change push notifications: ' + (error && error.message ? error.message : 'unknown error'));
-      }).then(function () { toggle.disabled = Notification.permission === 'denied'; });
+      }).finally(function () { toggle.disabled = Notification.permission === 'denied'; });
     });
     function sendTest(fromGuide) {
       test.disabled = true;

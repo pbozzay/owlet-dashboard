@@ -1,8 +1,10 @@
 # Push notifications (optional, off by default)
 
-The dashboard can send a Web Push notification to supported phones and tablets
-running the installed Home Screen app, even when the dashboard is closed.
-Ordinary browser tabs and the native desktop app do not show mobile push settings. It supplements the Owlet app and
+Web Push can notify the installed mobile web app or a supported desktop
+browser even when the dashboard tab is closed. In desktop browsers, opt in
+manually in Settings; the mobile walkthrough does not appear. Mobile browser
+tabs and the native desktop app do not show Web Push controls. Delivery with
+the entire desktop browser quit depends on the browser and operating system. It supplements the Owlet app and
 Base Station alarms; it is not a medical monitor or a substitute for them.
 
 To turn it on, set two variables and restart:
@@ -15,7 +17,7 @@ WEB_PUSH_CONTACT=mailto:you@your-domain.com   # or https://your-domain.com (no p
 Use a real address: push services read it as the operator's contact, and Apple
 answers `403 BadJwtToken` to placeholder domains such as `example.test`.
 
-Then, in each installed mobile web app, open **Settings → Alerts & reports → Push notifications
+Then, in each installed mobile web app or supported desktop browser, open **Settings → Alerts & reports → Push notifications
 on this device**, tap **Turn on**, and use **Send test** to check it.
 
 Once push is on, choose the categories for that device:
