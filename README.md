@@ -6,9 +6,9 @@ See live readings, keep your own history, and explore sleep and oxygen trends fr
 
 | Windows desktop app | Self-hosted web app on iPhone |
 | :---: | :---: |
-| <img src="docs/screenshots/owlet-desktop-workflow.gif" width="620" alt="Windows desktop workflow with the dashboard shrinking to Mini Mode and staying visible while the user works and switches desktops."> | <img src="docs/screenshots/owlet-mobile-workflow.gif" width="205" alt="iPhone workflow from opening the dashboard in Safari to installing it and receiving an illustrated low-battery notification."> |
+| <img src="docs/screenshots/owlet-desktop-workflow.gif" width="620" alt="Windows desktop workflow with the dashboard shrinking to Mini Mode with sample vitals updating while the user works and switches desktops."> | <img src="docs/screenshots/owlet-mobile-workflow.gif" width="205" alt="iPhone workflow from opening the dashboard in Safari, installing it on the Home Screen, watching sample vitals update, and receiving an illustrated low-battery notification."> |
 
-<sub>Sample data. The Windows workspace and desktop switch are composited. The iPhone system screens show an illustrated low-battery notification using the app’s actual alert text.</sub>
+<sub>The readings update from a simulated feed. The Windows workspace and desktop switch are composited. The iPhone system screens show an illustrated low-battery notification using the app’s actual alert text.</sub>
 
 **Choose how you run it:**
 
