@@ -633,6 +633,10 @@ SHELL_JS = """<script>
   // Web Push (opt-in on the server). Permission is only ever requested from the
   // button tap, which iOS requires anyway. State lives in the browser's own
   // PushManager; the server just mirrors it.
+  function isInstalledWebApp() {
+    return navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  }
   (function setUpPush() {
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
@@ -654,9 +658,7 @@ SHELL_JS = """<script>
     }
     function maybeOfferGuide(subscribed) {
       if (!guide || subscribed || guideDismissed || Notification.permission === 'denied') return;
-      var standalone = navigator.standalone === true ||
-        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-      if (!standalone) return;
+      if (!isInstalledWebApp()) return;
       try { if (localStorage.getItem(guideKey) === '1') return; } catch (_) {}
       guide.hidden = false;
     }
@@ -1003,10 +1005,46 @@ SHELL_JS = """<script>
 
   // ---- get the app (PWA install + desktop download) ----
   var deferredInstall = null;
-  window.addEventListener('beforeinstallprompt', function (event) {
-    event.preventDefault();
-    deferredInstall = event;
-  });
+  var installOffer = byId('installOffer'), installOfferButton = byId('installOfferButton');
+  var installOfferKey = 'owlet-pwa-install-offer-dismissed', installOfferDismissed = false;
+  var appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var canInstallWebApp = window.isSecureContext && 'serviceWorker' in navigator &&
+    !tauriInvoke() && !window.__OWLET_SAMPLE_DATA__ && !isInstalledWebApp();
+  function maybeShowInstallOffer() {
+    if (!installOffer || !canInstallWebApp || installOfferDismissed ||
+        (!deferredInstall && !appleMobile)) return;
+    try { if (localStorage.getItem(installOfferKey) === '1') return; } catch (_) {}
+    installOffer.hidden = false;
+  }
+  function dismissInstallOffer() {
+    installOfferDismissed = true;
+    if (installOffer) installOffer.hidden = true;
+    try { localStorage.setItem(installOfferKey, '1'); } catch (_) {}
+  }
+  function promptWebInstall() {
+    if (!deferredInstall) { openInstallModal(); return; }
+    var event = deferredInstall;
+    deferredInstall = null;
+    closeInstallModal();
+    if (installOffer) installOffer.hidden = true;
+    Promise.resolve(event.prompt()).catch(openInstallModal);
+  }
+  if (canInstallWebApp) {
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      deferredInstall = event;
+      maybeShowInstallOffer();
+    });
+    window.addEventListener('appinstalled', dismissInstallOffer);
+    maybeShowInstallOffer();
+  }
+  if (installOfferButton) installOfferButton.addEventListener('click', promptWebInstall);
+  if (byId('installOfferSkip')) byId('installOfferSkip').addEventListener('click', dismissInstallOffer);
+  if (window.isSecureContext && 'serviceWorker' in navigator && !tauriInvoke() &&
+      !window.__OWLET_SAMPLE_DATA__) {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
   var installBackdrop = byId('installBackdrop');
   function openInstallModal() {
     if (!installBackdrop) return;
@@ -1030,12 +1068,7 @@ SHELL_JS = """<script>
       if (event.target === installBackdrop) closeInstallModal();
     });
   }
-  if (byId('installPwaBtn')) byId('installPwaBtn').addEventListener('click', function () {
-    if (!deferredInstall) return;
-    deferredInstall.prompt();
-    deferredInstall = null;
-    closeInstallModal();
-  });
+  if (byId('installPwaBtn')) byId('installPwaBtn').addEventListener('click', promptWebInstall);
 
   // ---- notifications: shell bell, unread badge, toasts ----
   var bellButton = byId('shellBell');
@@ -1679,7 +1712,9 @@ def render_shell(
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Owlet" />
   <title>{html.escape(title)} · Owlet Dashboard</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   {THEME_RESOLVER}
   <link rel="stylesheet" href="/theme.css" />
   {head}
@@ -1773,6 +1808,16 @@ def render_shell(
     </span>
   </header>
   <main class="shell-main{' wide' if wide else ''}">
+    <section id="installOffer" class="push-guide" aria-labelledby="installOfferTitle" hidden>
+      <div class="set-lab">
+        <b id="installOfferTitle">Install Owlet Dashboard</b>
+        <small>Open your dashboard straight from your Home Screen or app launcher.</small>
+      </div>
+      <div class="pp-seg">
+        <button type="button" id="installOfferButton">Install web app</button>
+        <button type="button" id="installOfferSkip">Not now</button>
+      </div>
+    </section>
     <section id="pushGuide" class="push-guide" aria-labelledby="pushGuideTitle" hidden>
       <div class="set-lab">
         <b id="pushGuideTitle">Get Owlet alerts on this device</b>
@@ -2047,7 +2092,7 @@ def render_shell(
             instance — your data stays wherever this page is hosted.</p>
           <button id="installPwaBtn" class="install-cta" type="button" hidden>Install web app</button>
           <p class="install-hint">
-            <b>iPhone / iPad:</b> Share → <b>Add to Home Screen</b>.<br>
+            <b>iPhone / iPad (Safari):</b> Share → <b>Add to Home Screen</b>. Turn on <b>Open as Web App</b> if shown, then tap Add.<br>
             <b>Android (Chrome):</b> menu ⋮ → <b>Install app</b> / Add to Home Screen.<br>
             <b>Desktop Chrome / Edge:</b> the install icon at the right of the address
             bar, or menu → <b>Install Owlet Dashboard</b>.

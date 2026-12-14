@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from app.shell import render_shell
 
-NOW_HEAD = """<link rel="manifest" href="/manifest.webmanifest" />
-  <style>
+NOW_HEAD = """  <style>
     .today-head { display: flex; justify-content: space-between; align-items: flex-start;
       flex-wrap: wrap; gap: 8px 16px; margin-bottom: 22px; }
     .status-line { font-size: 17px; color: var(--dim); line-height: 1.5; margin: 0;
