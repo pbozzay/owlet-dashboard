@@ -640,8 +640,10 @@ SHELL_JS = """<script>
   (function setUpPush() {
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
-    if (!row || !toggle || !test || tauriInvoke()) return;
-    var publicKey = null;
+    var oxygenRow = byId('pushOxygenRow'), oxygenHint = byId('pushOxygenHint'), oxygenToggle = byId('pushOxygenToggle');
+    if (!row || !toggle || !test || !oxygenRow || !oxygenToggle || tauriInvoke()) return;
+    var publicKey = null, oxygenOn = false;
+    var OXYGEN_CAVEAT = ' A push can be late or never arrive (no signal, a Focus mode), so it does not replace the Owlet app or the Base Station alarm.';
     var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
     var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
     var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false;
@@ -688,10 +690,23 @@ SHELL_JS = """<script>
     function current() {
       return registration().then(function (reg) { return reg.pushManager.getSubscription(); });
     }
+    // Oxygen alerts are a separate choice for each device, off until turned on.
+    function showOxygen(enabled) {
+      oxygenOn = !!enabled;
+      oxygenToggle.textContent = oxygenOn ? 'Turn off' : 'Turn on';
+      oxygenToggle.classList.toggle('active', oxygenOn);
+      oxygenToggle.setAttribute('aria-pressed', oxygenOn ? 'true' : 'false');
+      if (oxygenHint) oxygenHint.textContent = (oxygenOn
+        ? 'On for this device: Owlet low-oxygen alerts and your Low-O₂ alert level.'
+        : 'Off. Turn on to also get Owlet low-oxygen alerts and your Low-O₂ alert level as a push here.')
+        + OXYGEN_CAVEAT;
+    }
     function show(subscribed) {
       toggle.textContent = subscribed ? 'Turn off' : 'Turn on';
       toggle.classList.toggle('active', !!subscribed);
       test.hidden = !subscribed;
+      oxygenRow.hidden = !subscribed;
+      if (!subscribed) showOxygen(false);
       guideOn = !!subscribed;
       if (guideAction) guideAction.textContent = guideOn ? 'Send test' : 'Enable notifications';
       if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
@@ -765,7 +780,9 @@ SHELL_JS = """<script>
         current().then(function (sub) {
           show(sub);
           maybeOfferGuide(sub);
-          if (sub) post('/api/push/subscribe', sub.toJSON()).catch(function () {});
+          if (sub) post('/api/push/subscribe', sub.toJSON()).then(function (saved) {
+            showOxygen(saved.oxygen_alerts);
+          }).catch(function () {});
         }).catch(function () { show(null); });
       }).catch(function () {});
     function enablePush() {
@@ -777,8 +794,9 @@ SHELL_JS = """<script>
         return registration().then(function (reg) {
           return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
         }).then(function (created) {
-          return post('/api/push/subscribe', created.toJSON()).then(function () {
+          return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
             show(created);
+            showOxygen(saved.oxygen_alerts);
           }, function (error) {
             // Don't leave a browser subscription the server refused.
             return created.unsubscribe().then(function () { throw error; });
@@ -836,6 +854,21 @@ SHELL_JS = """<script>
         });
       });
     }
+    oxygenToggle.addEventListener('click', function () {
+      oxygenToggle.disabled = true;
+      var wanted = !oxygenOn;
+      current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        return post('/api/push/oxygen-alerts', { endpoint: sub.endpoint, enabled: wanted }).then(function (saved) {
+          showOxygen(saved.oxygen_alerts);
+        });
+      }).catch(function (error) {
+        return forgetIfGone(error).then(function (gone) {
+          if (!gone && oxygenHint) oxygenHint.textContent = 'Could not change oxygen alerts: '
+            + (error && error.message ? error.message : 'unknown error');
+        });
+      }).then(function () { oxygenToggle.disabled = false; });
+    });
   })();
   // Two colour tiers. Rather than rejecting an inverted pair we nudge the red
   // bound below the amber one — the user sees what was saved and moves on.
@@ -1914,6 +1947,15 @@ def render_shell(
               <div class="pp-seg" role="group" aria-label="Push notifications">
                 <button type="button" id="pushToggle">Turn on</button>
                 <button type="button" id="pushTest" hidden>Send test</button>
+              </div>
+            </div>
+            <div class="set-row" id="pushOxygenRow" hidden>
+              <div class="set-lab"><b>Low-oxygen alerts on this device</b><small id="pushOxygenHint">Off.
+                Turn on to also get Owlet low-oxygen alerts and your Low-O₂ alert level as a push
+                here. A push can be late or never arrive (no signal, a Focus mode), so it does not
+                replace the Owlet app or the Base Station alarm.</small></div>
+              <div class="pp-seg" role="group" aria-label="Low-oxygen push alerts">
+                <button type="button" id="pushOxygenToggle" aria-pressed="false">Turn on</button>
               </div>
             </div>
             <div class="set-row">

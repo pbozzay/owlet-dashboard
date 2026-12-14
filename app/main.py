@@ -133,6 +133,8 @@ def create_app(
     store = store or ReadingStore(settings.database_path)
     auth_store = auth_store or AuthStore(settings.database_path)
     push = push or PushService.from_settings(settings, PushStore(store.db_path))
+    if push.still_active is None:
+        push.still_active = store.alert_still_active
     state: dict[str, object] = {"store": store}
     rollup_cache: dict[tuple, tuple[float, dict]] = {}
     rhythm_rollups = RhythmRollups(store)
@@ -1079,7 +1081,21 @@ def create_app(
         )
         if not saved:
             raise HTTPException(status_code=409, detail="Too many devices; remove one first")
-        return {"ok": True}
+        oxygen = await push.store.oxygen_alerts_enabled(endpoint, user_id=user["id"])
+        return {"ok": True, "oxygen_alerts": bool(oxygen)}
+
+    @app.post("/api/push/oxygen-alerts")
+    async def push_oxygen_alerts(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):
+        """Per-device choice, off until someone turns it on for that device."""
+        if not push.available:
+            raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=400, detail="enabled must be true or false")
+        endpoint = str(payload.get("endpoint") or "").strip()
+        if not await push.store.set_oxygen_alerts(endpoint, user_id=user["id"], enabled=enabled):
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        return {"ok": True, "oxygen_alerts": enabled}
 
     @app.post("/api/push/unsubscribe")
     async def push_unsubscribe(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):

@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from app.config import account_timezone
 from app.models import OwletReading
+from app.notifications import NotificationEvent
 from app.owlet_client import OwletClient
 from app.owlet_profiles import sync_profiles
 from app.owlet_history import HistoryBackfill
@@ -203,17 +204,29 @@ class Poller:
         if not crossed or rate_limited:
             return
         self._last_alert_at = asyncio.get_event_loop().time()
+        title, message = f"O2 dipped to {value:.0f}%", f"Below your {int(threshold)}% alert level."
         await self.store.insert_custom_notification(
             account_id=self.account_id,
             device_serial=reading.device_serial,
             recorded_at=reading.recorded_at,
             event_type="custom_low_oxygen",
             severity="critical",
-            title=f"O2 dipped to {value:.0f}%",
-            message=f"Below your {int(threshold)}% alert level.",
+            title=title,
+            message=message,
             heart_rate=reading.heart_rate,
             oxygen_saturation=value,
         )
+        # Same moment the row is written: offer it to Web Push (opted-in devices only).
+        self._announce([
+            NotificationEvent(
+                device_serial=reading.device_serial,
+                recorded_at=reading.recorded_at.isoformat(),
+                event_type="custom_low_oxygen",
+                severity="critical",
+                title=title,
+                message=message,
+            )
+        ])
 
     async def _maybe_send_readiness(self) -> None:
         """Evening prep report: at the user's chosen local time, summarize the
