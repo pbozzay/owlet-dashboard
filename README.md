@@ -5,23 +5,35 @@ See live readings, keep your own history, and explore sleep and oxygen trends be
 
 > Unofficial and not endorsed by Owlet. Use the official Owlet app and base station for alarms. This dashboard is not a medical monitor.
 
-## What you can do
+## Features
 
-- **Keep vitals in view.** Mini Mode is a compact, movable, always-on-top window with live oxygen, heart rate, battery, and recent notifications. Click a tile for its live graph. On Windows you can pin Mini across virtual desktops.
-- **See patterns over time.** Pan and zoom live and historical readings, compare oxygen trends, and explore sleep timing in Rhythms. Five-minute through daily summaries let you start broad and drill down.
-- **Keep collecting when you step away.** Run the server on Docker/Unraid, or let the Windows app keep running in the tray. Use the desktop app as a viewer if you already have a collector.
-- **Catch up after downtime.** History backfill imports Owlet's older averages where available without replacing higher-resolution live readings.
+- **Mini Mode:** A borderless, always-on-top card for live oxygen, heart rate, and battery. Drag or resize it, click a tile for its live graph, or pin it across Windows virtual desktops. It remembers where you left it.
+- **Live dashboard:** Watch vitals and battery, pan and zoom the charts, and distinguish offline gaps from actual readings. The dashboard is also installable as a web app.
+- **Sleep and oxygen trends:** Use **Tonight** for the night report and **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
+- **Local history and backfill:** Keep your own SQLite history. Import older Owlet averages where available to fill gaps without replacing full-detail readings. Short dips can be lost in the imported averages.
+- **Windows background mode:** Close to the tray and keep collecting while your PC stays awake. The tray can show native alerts; quit from the tray or turn background mode off in settings.
+- **Flexible setup:** Collect on your desktop, self-host on Docker/Unraid, or point the desktop app at an existing server as a viewer. You can also try the entire dashboard on sample data without connecting a sock.
 
-### Mini Mode
+## Screenshots
 
-Use **Mini** in the dashboard toolbar. The window starts at the bottom right, remembers where you move it, and can be resized. The gear lets you choose tiles and local visual thresholds. A red tint stays inside the card while a fresh oxygen reading is low and clears when it recovers. Use **Expand** to go back.
+**Mini Mode** · Choose visible tiles and visual thresholds with the gear. A fresh low-oxygen reading tints the inside red and clears when oxygen recovers. **Expand** returns to the full dashboard.
 
-![Owlet Mini Mode showing sample oxygen, heart rate, and battery](docs/screenshots/mini-mode.png)
+<img src="docs/screenshots/mini-mode.png" width="430" alt="Owlet Mini Mode preview with sample oxygen, heart rate, and battery">
+
+**Today** · Follow live vitals, zoom into a dip, and see the latest sleep and battery status.
+
+![Today dashboard with vitals and charts](docs/screenshots/today.png)
+
+| **Tonight** · Review the night in one report | **Rhythms** · Compare sleep patterns across days |
+| --- | --- |
+| ![Tonight report](docs/screenshots/tonight.png) | ![Rhythms dashboard](docs/screenshots/rhythms.png) |
 
 ## Try it without an Owlet account
 
 In the desktop app choose **Try with sample data**, or use **Instance → Switch server…**.
 You get two weeks of sample history, a live simulated feed, and controls for oxygen dips, low battery, disconnects, and recovery.
+
+![Owlet first-launch chooser](docs/screenshots/launcher.png)
 
 To launch directly into a disposable sample session:
 
@@ -38,12 +50,6 @@ The flag starts only the sample server on loopback port 8878, with no Owlet API 
 - **Docker/Unraid:** Use the setup below for an always-on collector, then open it in a browser, install the web app, or connect from the desktop viewer.
 
 Run only one collector per Owlet login; two collectors can sign each other out. If needed, pick the correct child in **Settings → Baby** before importing any history. Manual profile edits take precedence over imported details.
-
-### Main dashboard
-
-![Today page with live vitals and charts](docs/screenshots/today.png)
-
-[See the Tonight report](docs/screenshots/tonight.png) · [See sleep rhythms](docs/screenshots/rhythms.png)
 
 ## Run with Docker (recommended)
 
