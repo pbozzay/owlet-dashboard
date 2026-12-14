@@ -72,6 +72,7 @@ NIGHT_HEAD = """<style>
       font-variant-numeric: tabular-nums; }
     .week .legend { margin-top: 14px; }
     .week-note { font-size: 13px; color: var(--dim); line-height: 1.55; margin: 12px 0 0; }
+    .coverage-note { margin-bottom: 12px; }
     .week-note b { color: var(--ink); font-weight: 600; }
     .empty { text-align: center; color: var(--dim); padding: 70px 20px; font-size: 15px; }
   </style>"""
@@ -278,9 +279,9 @@ NIGHT_SCRIPTS = """<script>
 
     function renderQuality(quality) {
       if (!quality) return '';
-      const imported = quality.imported ? ` · ${quality.imported} with imported averages only` : '';
+      const imported = quality.imported ? ` · ${quality.imported} from Owlet history only` : '';
       const gap = quality.longestGapSec ? ` · longest gap in live data ${fmtDur(quality.longestGapSec)}` : '';
-      return `<p class="week-note"><b>Live oxygen:</b> ${quality.live} of ${quality.total} five-minute blocks between the first and last oxygen readings${imported}${gap}.</p>`;
+      return `<p class="week-note coverage-note"><b>Live oxygen:</b> ${quality.live} of ${quality.total} five-minute blocks between the first and last oxygen readings${imported}${gap}.</p>`;
     }
 
     function renderStats(stats, dips) {
