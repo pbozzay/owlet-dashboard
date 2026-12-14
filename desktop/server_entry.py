@@ -1,7 +1,7 @@
 """Entry point for the frozen desktop sidecar (owlet-server.exe).
 
 Runs the same FastAPI app as the hosted version, but preconfigured for a
-single-user desktop install: local-only bind, data in %LOCALAPPDATA%, and the
+single-user desktop install: local-only bind, platform app data, and the
 admin/password convenience login enabled.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from pathlib import Path
 
 DESKTOP_PORT = 8877  # outside Windows' common excluded port ranges
@@ -49,9 +50,54 @@ def _opt_out_of_power_throttling() -> None:
         pass
 
 
+def _watch_owner(server) -> None:
+    if os.environ.get("OWLET_DESKTOP_MANAGED") == "1" and sys.stdin is not None:
+        def watch_desktop():
+            for line in sys.stdin:
+                if line.strip() == "shutdown":
+                    break
+            server.should_exit = True
+
+        threading.Thread(target=watch_desktop, daemon=True, name="desktop-lifetime").start()
+
+
+def _run_sample() -> None:
+    import socket
+    from tempfile import TemporaryDirectory
+
+    import uvicorn
+    from app.demo import create_sample_app
+
+    class SampleServer(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets=sockets)
+            if self.started and not self.should_exit:
+                print("OWLET_SAMPLE_READY", flush=True)
+
+    # Bind ourselves before initializing any data. An occupied port is an
+    # error, not permission to reuse another process's HTTP server.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if sys.platform == "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind(("127.0.0.1", 8878))
+        with TemporaryDirectory(prefix="owlet-sample-data-") as temp:
+            server = SampleServer(uvicorn.Config(
+                create_sample_app(Path(temp) / "sample.sqlite"),
+                lifespan="on", proxy_headers=False, log_level="warning",
+            ))
+            _watch_owner(server)
+            server.run(sockets=[listener])
+
+
 def main() -> None:
+    if "--sample-data" in sys.argv[1:]:
+        _run_sample()
+        return
     _opt_out_of_power_throttling()
-    data_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "owlet-dashboard"
+    if sys.platform == "darwin":
+        data_dir = Path.home() / "Library" / "Application Support" / "Owlet Dashboard"
+    else:
+        data_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "owlet-dashboard"
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("DATABASE_PATH", str(data_dir / "owlet.sqlite3"))
     os.environ.setdefault("HOST", "127.0.0.1")
@@ -61,14 +107,19 @@ def main() -> None:
 
     import uvicorn
 
+    from app.demo import DesktopSampleHost
     from app.main import create_app
 
-    uvicorn.run(
-        create_app(),
+    local_desktop = os.environ["HOST"] == "127.0.0.1" and os.environ["PORT"] == str(DESKTOP_PORT)
+    server = uvicorn.Server(uvicorn.Config(
+        create_app(desktop_sample=DesktopSampleHost() if local_desktop else None),
         host=os.environ["HOST"],
         port=int(os.environ["PORT"]),
         log_level="info",
-    )
+    ))
+
+    _watch_owner(server)
+    server.run()
 
 
 if __name__ == "__main__":

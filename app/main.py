@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Path, Query, Request
@@ -27,6 +28,8 @@ from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
 from app.config import Settings
 from app.dashboard import render_dashboard
+from app.demo import DESKTOP_ORIGIN, DesktopSampleHost
+from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
 from app.owlet_client import OwletClient
@@ -121,6 +124,7 @@ def create_app(
     settings: Settings | None = None,
     start_poller: bool = True,
     auth_store: AuthStore | None = None,
+    desktop_sample: DesktopSampleHost | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     store = store or ReadingStore(settings.database_path)
@@ -209,6 +213,8 @@ def create_app(
         try:
             yield
         finally:
+            if desktop_sample is not None:
+                await desktop_sample.close()
             if rollup_task is not None:
                 rollup_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -240,7 +246,7 @@ def create_app(
             if cfg.get("backend"):
                 return HTMLResponse(auth_pages.desktop_redirect_page(str(cfg["backend"])))
             if cfg.get("mode") != "local":  # first run — offer the launcher
-                return HTMLResponse(auth_pages.desktop_launcher_page())
+                return HTMLResponse(auth_pages.desktop_launcher_page(show_sample=desktop_sample is not None))
         user = await current_user(request)
         if user is None:
             return RedirectResponse("/login", status_code=303)
@@ -248,7 +254,9 @@ def create_app(
         # A logged-out ("disconnected") account keeps its data but doesn't count
         # as linked — fall through to onboarding so the user can sign back in.
         if not any(a.get("status") != "disconnected" for a in accounts):
-            return HTMLResponse(auth_pages.onboarding_page(desktop_mode=settings.desktop_mode))
+            return HTMLResponse(auth_pages.onboarding_page(
+                desktop_mode=settings.desktop_mode, show_sample=desktop_sample is not None,
+            ))
         return HTMLResponse(render_now_page())
 
     @app.get("/desktop")
@@ -258,8 +266,27 @@ def create_app(
         cfg = _read_desktop_config(settings)
         backend = cfg.get("backend")
         return HTMLResponse(
-            auth_pages.desktop_launcher_page(current_backend=str(backend) if backend else None)
+            auth_pages.desktop_launcher_page(
+                current_backend=str(backend) if backend else None, show_sample=desktop_sample is not None,
+            )
         )
+
+    @app.post("/desktop/sample", include_in_schema=False)
+    async def desktop_try_sample(request: Request):
+        if desktop_sample is None or not settings.desktop_mode:
+            raise HTTPException(status_code=404, detail="Not found")
+        if (request.headers.get("host") != "127.0.0.1:8877"
+                or request.headers.get("origin") != DESKTOP_ORIGIN
+                or not request.client or request.client.host != "127.0.0.1"):
+            raise HTTPException(status_code=403, detail="Sample mode is local only")
+        try:
+            return RedirectResponse(await desktop_sample.open(), status_code=303)
+        except (OSError, RuntimeError):
+            logger.exception("Sample dashboard unavailable")
+            return HTMLResponse(auth_pages.desktop_launcher_page(
+                error="Could not start sample mode. Port 8878 may be in use.",
+                show_sample=True,
+            ), status_code=503)
 
     @app.post("/desktop/use-local")
     async def desktop_use_local():
@@ -1064,6 +1091,74 @@ def create_app(
         if not deleted:
             raise HTTPException(status_code=404, detail="Event not found")
         return {"ok": True}
+
+    @app.get("/desktop/mini", response_class=HTMLResponse)
+    async def desktop_mini(request: Request, return_to: str = Query(default="/", max_length=2048)):
+        if await current_user(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        # Only navigate back to a dashboard path on this same instance.
+        try:
+            target = urlsplit(return_to)
+            valid = not target.scheme and not target.netloc and target.path in {"/", "/night", "/rhythms", "/data"}
+            valid = valid and return_to.startswith("/") and not return_to.startswith("//")
+        except ValueError:
+            valid = False
+        return HTMLResponse(mini_page(return_to if valid else "/"), headers={"Cache-Control": "no-store"})
+
+    @app.get("/desktop/mini/player", response_class=HTMLResponse, include_in_schema=False)
+    async def desktop_mini_player(request: Request):
+        if await current_user(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        # The desktop shell renders the player and uses the same signed-in origin.
+        return HTMLResponse(
+            '<!doctype html><meta charset="utf-8"><title>Owlet Dashboard</title><body></body>',
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/mini.css", include_in_schema=False)
+    async def mini_css():
+        return FileResponse(STATIC_DIR / "mini.css", media_type="text/css")
+
+    @app.get("/mini.js", include_in_schema=False)
+    async def mini_js():
+        return FileResponse(STATIC_DIR / "mini.js", media_type="application/javascript")
+
+    @app.get("/api/mini")
+    async def mini_data(
+        response: Response,
+        account: int | None = Query(default=None, ge=1),
+        device: str | None = Query(default=None, max_length=128),
+        user: dict = Depends(require_user),
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        if account is None:
+            accounts = await store.list_accounts(user_id=user["id"])
+            if len(accounts) > 1:
+                raise HTTPException(status_code=409, detail="Select an Owlet account first")
+            chosen = accounts[0] if accounts else None
+        else:
+            try:
+                chosen = await store.get_account(account, user_id=user["id"])
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="Account not found") from exc
+        if chosen is None or chosen.get("status") == "disconnected":
+            return {"reading": None, "latest_notification": None, "poll_interval_seconds": 5}
+        reading, notice = await store.mini_snapshot(int(chosen["id"]), device)
+        return {
+            "reading": {
+                "device": reading.device_serial,
+                "recorded_at": reading.recorded_at.isoformat(),
+                "oxygen": reading.oxygen_saturation,
+                "heart_rate": reading.heart_rate,
+                "battery": reading.battery,
+                "charging": reading.charging,
+                "reporting": not is_offline_reading(reading) and (
+                    reading.oxygen_saturation is not None or reading.heart_rate is not None
+                ),
+            } if reading else None,
+            "latest_notification": notice,
+            "poll_interval_seconds": int(chosen.get("poll_interval_seconds") or settings.poll_interval_seconds),
+        }
 
     @app.get("/api/widget")
     async def widget(

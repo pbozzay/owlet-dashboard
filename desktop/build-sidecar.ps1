@@ -4,12 +4,13 @@ $ErrorActionPreference = "Stop"
 
 # --collect-data tzdata: the timezone preference validates against zoneinfo,
 # which has no OS database on Windows — the frozen exe must carry tzdata's files.
-# --collect-data app: app/static (theme.css, insights.js, icons, preview image)
-# is read from disk at runtime — without it every page renders unstyled.
+# Bundle assets directly from the checkout. PyInstaller may otherwise discover
+# the installed wheel instead of the source tree when collecting package data.
+$assetDir = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\app\static')).Path
 .venv\Scripts\pyinstaller --onefile --name owlet-server `
   --distpath desktop\dist --workpath desktop\build --specpath desktop `
   --paths . --collect-submodules uvicorn --collect-submodules app `
-  --collect-data tzdata --collect-data app `
+  --collect-data tzdata --add-data "${assetDir};app/static" `
   --hidden-import aiosqlite --noconfirm desktop\server_entry.py
 
 $target = "desktop\src-tauri\binaries"

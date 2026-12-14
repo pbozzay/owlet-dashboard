@@ -29,6 +29,9 @@ dev = [
 include = ["app*"]
 exclude = ["data*", "tests*"]
 
+[tool.setuptools.package-data]
+app = ["static/*"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

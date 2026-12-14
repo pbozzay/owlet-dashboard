@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "targets": ["app"],
+    "icon": ["icons/icon.icns"],
+    "createUpdaterArtifacts": false
+  }
+}
