@@ -195,3 +195,29 @@ async def test_a_pause_is_quiet_in_the_poller_and_leaves_the_account_alone(app_b
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert "did not answer in time" in caplog.text
     assert (await store.get_account(account["id"]))["status"] != "needs_reauth"
+
+async def test_partial_oxygen_data_does_not_invent_an_alert(owlet, app_bundle):
+    _, store, _ = app_bundle
+    account = await store.create_account(email="partial@example.test")
+    owlet.answer = lambda: web.json_response(_properties(
+        {**VITALS, "ox": "unknown"},
+    ))
+
+    reading = await owlet.client.read_once()
+    assert reading.oxygen_saturation is None
+    assert reading.heart_rate == 120
+    assert await store.insert_reading(reading, account_id=account["id"]) == []
+
+
+async def test_partial_oxygen_data_keeps_an_explicit_owlet_alert(owlet, app_bundle):
+    _, store, _ = app_bundle
+    account = await store.create_account(email="flag@example.test")
+    owlet.answer = lambda: web.json_response(_properties(
+        {**VITALS, "ox": "unknown"},
+        LOW_OX_ALRT={"value": 1},
+    ))
+
+    reading = await owlet.client.read_once()
+    assert reading.oxygen_saturation is None
+    events = await store.insert_reading(reading, account_id=account["id"])
+    assert [event.event_type for event in events] == ["low_oxygen"]
