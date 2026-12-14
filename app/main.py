@@ -158,6 +158,9 @@ def _export_time(value: str | None, name: str) -> datetime | None:
 
 
 def _csv_cell(value: object) -> object:
+    # Treat formula-like strings as text when opened in a spreadsheet.
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
     # 97.0 -> 97, as the browser's own CSV writes it; missing values stay empty.
     if isinstance(value, float) and value.is_integer():
         return int(value)

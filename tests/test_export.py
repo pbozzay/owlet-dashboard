@@ -176,3 +176,12 @@ async def test_batches_cover_every_reading_once_even_with_equal_timestamps(bundl
 
     empty = [batch async for batch in store.iter_analysis_readings(account_ids=[])]
     assert empty == []
+
+
+@pytest.mark.asyncio
+async def test_export_quotes_spreadsheet_formula_like_serials(bundle):
+    await _seed(bundle["store"], bundle["account"]["id"], "=1+1", [1])
+    await _seed(bundle["store"], bundle["account"]["id"], "SOCK1", [2])
+    rows = _rows(bundle["client"].get(URL))
+    assert rows[0]["device_serial"] == "'=1+1"
+    assert rows[1]["device_serial"] == "SOCK1"
