@@ -7,6 +7,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+# Value of raw["source"] for imported Owlet history.
+HISTORY_SOURCE = "owlet_history_backfill"
+
+
 class OwletReading(BaseModel):
     device_serial: str
     recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

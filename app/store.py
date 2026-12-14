@@ -8,6 +8,7 @@ from typing import Any
 
 import aiosqlite
 
+from app.models import HISTORY_SOURCE as HISTORY_SOURCE
 from app.models import OwletReading, raw_alert_mask_has, raw_flag_active
 from app.notifications import (
     BATTERY_THRESHOLD,
@@ -31,10 +32,6 @@ _ANALYSIS_COLUMNS = """device_serial, recorded_at, heart_rate, oxygen_saturation
                        json_extract(raw_json, '$.alerts_mask'),
                        battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging,
                        json_extract(raw_json, '$.source')"""
-
-
-# raw_json "source" tag on readings backfilled from Owlet's history services.
-HISTORY_SOURCE = "owlet_history_backfill"
 
 
 # Per-reading raw storage keeps only what changes and what downstream code
