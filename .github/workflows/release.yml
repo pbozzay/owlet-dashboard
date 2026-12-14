@@ -1,6 +1,6 @@
 name: Release and Deploy
 
-# Pushing a v*.*.* tag runs the tests, publishes the image to Docker Hub
+# A version bump on main (or an explicit tag/manual run) runs tests and can publish to Docker Hub
 # (versioned + latest; skipped gracefully until the DOCKER_PASSWORD secret is
 # set), builds the Windows desktop installer, and cuts a GitHub Release with
 # the installer attached and Unraid update instructions.
@@ -8,8 +8,12 @@ name: Release and Deploy
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags:
       - 'v*.*.*'
+
+permissions:
+  contents: read
 
 env:
   DOCKER_REGISTRY: docker.io
@@ -17,10 +21,33 @@ env:
   IMAGE_NAME: pbozzay/owlet-dashboard
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Decide whether this commit is a release
+      id: plan
+      env:
+        BEFORE_SHA: ${{ github.event.before }}
+      run: python desktop/ci/plan_release.py
+
   test:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
@@ -44,7 +71,8 @@ jobs:
       run: pytest -q
 
   docker:
-    needs: test
+    needs: release
+    if: needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     env:
       # secrets aren't allowed in job-level `if`, so each step gates on this
@@ -96,6 +124,8 @@ jobs:
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - uses: actions/setup-python@v5
       with:
@@ -157,12 +187,19 @@ jobs:
         if-no-files-found: error
 
   release:
-    needs: [test, desktop]
+    needs: [plan, test, desktop]
+    concurrency:
+      group: owlet-windows-publication
+      cancel-in-progress: false
+    outputs:
+      published: ${{ steps.published.outputs.success }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
@@ -175,7 +212,20 @@ jobs:
         name: windows-installer
         path: dist-installer
 
+    - name: Check stable channel and pinned artifacts
+      id: guard
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: |
+        set -euo pipefail
+        git fetch --no-tags origin main
+        git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$RUNNER_TEMP/owlet-releases.json"
+        git fetch --tags origin
+        python desktop/ci/plan_release.py --verify-artifacts "$RUNNER_TEMP/owlet-releases.json" "$VERSION" dist-installer
     - name: Create GitHub Release
+      if: steps.guard.outputs.publish == 'true'
       uses: softprops/action-gh-release@v1
       with:
         name: Release ${{ steps.version.outputs.version }}
@@ -187,3 +237,8 @@ jobs:
         body_path: docs/releases/v${{ steps.version.outputs.version }}.md
         draft: false
         prerelease: false
+        fail_on_unmatched_files: true
+    - name: Record publication
+      id: published
+      if: steps.guard.outputs.publish == 'true'
+      run: echo 'success=true' >> "$GITHUB_OUTPUT"
