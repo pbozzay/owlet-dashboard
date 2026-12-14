@@ -505,6 +505,10 @@ body.themed * { box-sizing: border-box; }
 .shell-main { max-width: 940px; margin: 0 auto; padding: 30px 20px 90px;
   overflow-x: clip; }
 .shell-main.wide { max-width: 1540px; padding-top: 18px; }
+.push-guide { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 18px; padding: 14px; border: 1px solid var(--surface-line); border-radius: 12px; background: var(--surface); }
+.push-guide[hidden] { display: none; }
+.push-guide .pp-seg { flex: 0 1 auto; }
 .shell-footer {
   text-align: center; font-size: 11px; color: var(--faint);
   padding: 0 20px 90px; margin-top: 10px;

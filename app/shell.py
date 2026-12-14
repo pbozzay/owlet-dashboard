@@ -640,7 +640,26 @@ SHELL_JS = """<script>
     if (!row || !toggle || !test || !oxygenRow || !oxygenToggle || tauriInvoke()) return;
     var publicKey = null, oxygenOn = false;
     var OXYGEN_CAVEAT = ' A push can be late or never arrive (no signal, a Focus mode), so it does not replace the Owlet app or the Base Station alarm.';
-    function say(text) { if (hint) hint.textContent = text; }
+    var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
+    var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
+    var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false;
+    function say(text) {
+      if (hint) hint.textContent = text;
+      if (guide && !guide.hidden) guideHint.textContent = text;
+    }
+    function dismissGuide() {
+      guideDismissed = true;
+      if (guide) guide.hidden = true;
+      try { localStorage.setItem(guideKey, '1'); } catch (_) {}
+    }
+    function maybeOfferGuide(subscribed) {
+      if (!guide || subscribed || guideDismissed || Notification.permission === 'denied') return;
+      var standalone = navigator.standalone === true ||
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      if (!standalone) return;
+      try { if (localStorage.getItem(guideKey) === '1') return; } catch (_) {}
+      guide.hidden = false;
+    }
     function keyBytes(base64url) {
       var pad = '='.repeat((4 - (base64url.length % 4)) % 4);
       var raw = atob((base64url + pad).replace(/-/g, '+').replace(/_/g, '/'));
@@ -686,6 +705,9 @@ SHELL_JS = """<script>
       test.hidden = !subscribed;
       oxygenRow.hidden = !subscribed;
       if (!subscribed) showOxygen(false);
+      guideOn = !!subscribed;
+      if (guideAction) guideAction.textContent = guideOn ? 'Send test' : 'Enable notifications';
+      if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
       say(subscribed
         ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
         : 'Get device alerts such as low sock battery even when the dashboard is closed.');
@@ -755,11 +777,31 @@ SHELL_JS = """<script>
         // Re-send an existing subscription so the server copy can't drift.
         current().then(function (sub) {
           show(sub);
+          maybeOfferGuide(sub);
           if (sub) post('/api/push/subscribe', sub.toJSON()).then(function (saved) {
             showOxygen(saved.oxygen_alerts);
           }).catch(function () {});
         }).catch(function () { show(null); });
       }).catch(function () {});
+    function enablePush() {
+      return Notification.requestPermission().then(function (permission) {
+        if (permission !== 'granted') {
+          say('Permission was not granted, so nothing was turned on.');
+          return null;
+        }
+        return registration().then(function (reg) {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+        }).then(function (created) {
+          return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
+            show(created);
+            showOxygen(saved.oxygen_alerts);
+          }, function (error) {
+            // Don't leave a browser subscription the server refused.
+            return created.unsubscribe().then(function () { throw error; });
+          });
+        });
+      });
+    }
     toggle.addEventListener('click', function () {
       toggle.disabled = true;
       current().then(function (sub) {
@@ -767,32 +809,20 @@ SHELL_JS = """<script>
           var endpoint = sub.endpoint;
           return sub.unsubscribe().then(function () {
             return post('/api/push/unsubscribe', { endpoint: endpoint });
-          }).then(function () { show(null); });
-        }
-        return Notification.requestPermission().then(function (permission) {
-          if (permission !== 'granted') {
-            say('Permission was not granted, so nothing was turned on.');
-            return null;
-          }
-          return registration().then(function (reg) {
-            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
-          }).then(function (created) {
-            return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
-              show(created);
-              showOxygen(saved.oxygen_alerts);
-            }, function (error) {
-              // Don't leave a browser subscription the server refused.
-              return created.unsubscribe().then(function () { throw error; });
-            });
+          }).then(function () {
+            dismissGuide();
+            show(null);
           });
-        });
+        }
+        return enablePush();
       }).catch(function (error) {
         say('Could not change push notifications: ' + (error && error.message ? error.message : 'unknown error'));
       }).then(function () { toggle.disabled = Notification.permission === 'denied'; });
     });
-    test.addEventListener('click', function () {
+    function sendTest() {
       test.disabled = true;
-      current().then(function (sub) {
+      if (guideAction) guideAction.disabled = true;
+      return current().then(function (sub) {
         if (!sub) { show(null); return null; }
         return post('/api/push/test', { endpoint: sub.endpoint }).then(function () {
           say('Test sent. It should arrive within a few seconds, even with the dashboard closed.');
@@ -801,8 +831,27 @@ SHELL_JS = """<script>
         return forgetIfGone(error).then(function (gone) {
           if (!gone) say('Test failed: ' + (error && error.message ? error.message : 'unknown error'));
         });
-      }).then(function () { test.disabled = false; });
-    });
+      }).finally(function () {
+        test.disabled = false;
+        if (guideAction) guideAction.disabled = false;
+      });
+    }
+    test.addEventListener('click', sendTest);
+    if (guideAction && guideSkip) {
+      guideSkip.addEventListener('click', dismissGuide);
+      guideAction.addEventListener('click', function () {
+        if (guideOn) { sendTest(); return; }
+        guideAction.disabled = true;
+        toggle.disabled = true;
+        // Keep the permission request directly in the user's tap on iOS.
+        enablePush().catch(function (error) {
+          say('Could not turn on notifications: ' + (error.message || 'unknown error'));
+        }).finally(function () {
+          toggle.disabled = guideAction.disabled = Notification.permission === 'denied';
+          if (toggle.disabled) say('Notifications are blocked. You can allow them in system settings.');
+        });
+      });
+    }
     oxygenToggle.addEventListener('click', function () {
       oxygenToggle.disabled = true;
       var wanted = !oxygenOn;
@@ -1724,6 +1773,17 @@ def render_shell(
     </span>
   </header>
   <main class="shell-main{' wide' if wide else ''}">
+    <section id="pushGuide" class="push-guide" aria-labelledby="pushGuideTitle" hidden>
+      <div class="set-lab">
+        <b id="pushGuideTitle">Get Owlet alerts on this device</b>
+        <small id="pushGuideHint" aria-live="polite">Get alerts like low sock battery even when
+          the dashboard is closed. You can turn them off anytime in Settings.</small>
+      </div>
+      <div class="pp-seg">
+        <button type="button" id="pushGuideAction">Enable notifications</button>
+        <button type="button" id="pushGuideSkip">Not now</button>
+      </div>
+    </section>
 {body}
   </main>
   <footer class="shell-footer">Retrospective trend viewing only — not a medical monitor or alert
