@@ -175,6 +175,7 @@ _LANDING = """<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0b1023" />
+  {install_head}
   <title>Owlet Dashboard — every night, remembered</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <style>
@@ -301,6 +302,7 @@ _LANDING = """<!doctype html>
       </div>
     </div>
   </main>
+{install_script}
 </body>
 </html>"""
 
@@ -325,6 +327,17 @@ DESKTOP_PRIVACY_COPY = (
 )
 
 
+_LOGIN_INSTALL_HEAD = """<link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />"""
+
+_LOGIN_INSTALL_SCRIPT = """<script>
+(function () {
+  if (!window.isSecureContext || !('serviceWorker' in navigator) ||
+      window.__OWLET_APP_VERSION__ || window.__TAURI__ || window.__OWLET_SAMPLE_DATA__) return;
+  navigator.serviceWorker.register('/sw.js').catch(function () {});
+})();
+</script>"""
+
 def login_page(error: str | None = None, desktop_mode: bool = False) -> str:
     # Desktop is a purely local login (seeded admin account), not a web
     # account — offering "create a free account" there reads like signing up
@@ -340,6 +353,8 @@ def login_page(error: str | None = None, desktop_mode: bool = False) -> str:
         signup_line = '<p class="alt">New here? <a href="/signup">Create a free account</a></p>'
         email_label = "Email"
     return _LANDING.format(
+        install_head="" if desktop_mode else _LOGIN_INSTALL_HEAD,
+        install_script="" if desktop_mode else _LOGIN_INSTALL_SCRIPT,
         error=_error(error),
         privacy_copy=DESKTOP_PRIVACY_COPY if desktop_mode else HOSTED_PRIVACY_COPY,
         preview=_TODAY_PREVIEW_IMG,

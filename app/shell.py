@@ -7,6 +7,12 @@ and the freshness dot behave identically across the app.
 from __future__ import annotations
 
 import html
+from hashlib import sha256
+from pathlib import Path
+
+# Pair the rendered shell with the matching stylesheet even when a browser,
+# proxy, or older service worker still has the previous URL cached.
+THEME_VERSION = sha256((Path(__file__).parent / "static" / "theme.css").read_bytes()).hexdigest()[:12]
 
 TABS = [
     ("now", "Today", "/", "•"),
@@ -156,12 +162,13 @@ SHELL_JS = """<script>
 
   // ---- settings modal ----
   var settingsBackdrop = byId('settingsBackdrop');
-  function openSettingsModal() {
+  function openSettingsModal(preferredPane) {
     if (!settingsBackdrop) return;
     closeProfile();
     settingsBackdrop.hidden = false;
     document.body.style.overflow = 'hidden';
-    showSettingsPane(localStorage.getItem('owletSettingsPane') || 'baby');
+    showSettingsPane(typeof preferredPane === 'string'
+      ? preferredPane : (localStorage.getItem('owletSettingsPane') || 'baby'));
     populateTimezones();
     loadDevicePanel();
     loadSigninEmail();
@@ -630,6 +637,286 @@ SHELL_JS = """<script>
     }
   }
   updateNotifHint();
+  // Web Push (opt-in on the server). Permission is only ever requested from the
+  // button tap, which iOS requires anyway. State lives in the browser's own
+  // PushManager; the server just mirrors it.
+  function isInstalledWebApp() {
+    return navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  }
+  function isAppleMobileBrowser() {
+    return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function isMobileBrowser() {
+    return isAppleMobileBrowser() || /Android/.test(navigator.userAgent) ||
+      (navigator.userAgentData && (navigator.userAgentData.mobile ||
+        navigator.userAgentData.platform === 'Android'));
+  }
+  function isInstalledMobileWebApp() {
+    return isInstalledWebApp() && isMobileBrowser();
+  }
+  (function setUpPush() {
+    var row = byId('pushRow'), hint = byId('pushHint');
+    var toggle = byId('pushToggle'), test = byId('pushTest');
+    if (!row || !toggle || !test || tauriInvoke() || window.__OWLET_APP_VERSION__ ||
+        window.__OWLET_SAMPLE_DATA__ || !window.isSecureContext || !supported() ||
+        (isMobileBrowser() && !isInstalledMobileWebApp())) return;
+    var publicKey = null, savedChoices = null;
+    var choices = byId('pushChoices'), choiceStatus = byId('pushChoiceStatus');
+    var choiceInputs = {
+      battery: byId('pushBatteryChoice'), base_power: byId('pushPowerChoice'),
+      oxygen: byId('pushOxygenChoice'), monitoring: byId('pushMonitoringChoice')
+    };
+    var choiceNames = Object.keys(choiceInputs);
+    var hasPolicyUI = choices && choiceNames.every(function (name) { return choiceInputs[name]; });
+    var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
+    var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
+    var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false, guideTested = false;
+    function say(text) {
+      if (hint) hint.textContent = text;
+      if (guide && !guide.hidden) guideHint.textContent = text;
+    }
+    function dismissGuide() {
+      guideDismissed = true;
+      if (guide) guide.hidden = true;
+      try { localStorage.setItem(guideKey, '1'); } catch (_) {}
+    }
+    function maybeOfferGuide(subscribed) {
+      if (!guide || subscribed || guideDismissed || Notification.permission === 'denied') return;
+      if (!isInstalledMobileWebApp()) return;
+      try { if (localStorage.getItem(guideKey) === '1') return; } catch (_) {}
+      guide.hidden = false;
+    }
+    function keyBytes(base64url) {
+      var pad = '='.repeat((4 - (base64url.length % 4)) % 4);
+      var raw = atob((base64url + pad).replace(/-/g, '+').replace(/_/g, '/'));
+      var out = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+    function post(path, body) {
+      return fetch(path, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      }).then(function (r) {
+        if (r.ok) return r.json();
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          var error = new Error(data.detail || (r.status === 502
+            ? 'The push service did not accept the notification. Try again later.'
+            : 'Request failed (HTTP ' + r.status + ')'));
+          error.status = r.status;
+          throw error;
+        });
+      });
+    }
+    function registration() {
+      return navigator.serviceWorker.register('/sw.js').then(function () { return navigator.serviceWorker.ready; });
+    }
+    function current() {
+      return registration().then(function (reg) { return reg.pushManager.getSubscription(); });
+    }
+    function showChoices(saved) {
+      if (!hasPolicyUI) return;
+      savedChoices = saved && choiceNames.every(function (name) {
+        return typeof saved[name] === 'boolean';
+      }) ? saved : null;
+      choices.hidden = !savedChoices;
+      choices.disabled = !savedChoices;
+      if (savedChoices) choiceNames.forEach(function (name) {
+        choiceInputs[name].checked = savedChoices[name];
+      });
+    }
+    function show(subscribed) {
+      if (!subscribed) { showChoices(null); guideTested = false; }
+      toggle.textContent = subscribed ? 'Turn off' : 'Turn on';
+      toggle.classList.toggle('active', !!subscribed);
+      test.hidden = !subscribed;
+      guideOn = !!subscribed;
+      if (guideAction) guideAction.textContent = guideTested ? 'Configure notifications' :
+        (guideOn ? 'Send test' : 'Enable alerts');
+      if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
+      say(subscribed
+        ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
+        : 'Get device alerts such as low sock battery even when the dashboard is closed.');
+    }
+    function supported() {
+      return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    }
+    // The server no longer has this device (the push service retired the
+    // subscription, or it was removed elsewhere). Drop the browser copy too,
+    // so the row never claims to be on when nothing would arrive.
+    function forgetIfGone(error) {
+      if (!error || (error.status !== 404 && error.status !== 410)) return Promise.resolve(false);
+      return current().then(function (sub) { return sub ? sub.unsubscribe() : null; })
+        .catch(function () {})
+        .then(function () {
+          show(null);
+          say('This device is no longer subscribed. Turn it on again to keep getting alerts.');
+          return true;
+        });
+    }
+    // Signing out may hand this browser to someone else, so stop this device's
+    // pushes first (server while the session is still valid, then the browser).
+    // Bounded: sign-out goes ahead after 2.5 s whatever happens.
+    Array.prototype.forEach.call(document.querySelectorAll('form.pp-signout'), function (form) {
+      form.addEventListener('submit', function (event) {
+        if (form.getAttribute('data-push-cleared') || !supported()) return;
+        event.preventDefault();
+        var done = false;
+        function finish() {
+          if (done) return;
+          done = true;
+          form.setAttribute('data-push-cleared', '1');
+          form.submit();
+        }
+        setTimeout(finish, 2500);
+        // Only look at an existing registration: signing out must not install
+        // a service worker just to find there is nothing to remove.
+        navigator.serviceWorker.getRegistration().then(function (reg) {
+          return reg ? reg.pushManager.getSubscription() : null;
+        }).then(function (sub) {
+          if (!sub) return null;
+          return post('/api/push/unsubscribe', { endpoint: sub.endpoint })
+            .catch(function () {})
+            .then(function () { return sub.unsubscribe(); });
+        }).catch(function () {}).then(finish);
+      });
+    });
+    fetch('/api/push/config', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : { enabled: false }; })
+      .then(function (config) {
+        if (!config.enabled || !config.public_key) return;
+        publicKey = config.public_key;
+        row.hidden = false;
+        if (Notification.permission === 'denied') {
+          toggle.disabled = true;
+          say('Notifications are blocked for this site. Allow them in your browser or system settings, then reload.');
+          return;
+        }
+        // Know whether this click will enable or disable before accepting it.
+        // Requesting notification permission must start from the user gesture.
+        toggle.disabled = true;
+        current().then(function (sub) {
+          show(sub);
+          maybeOfferGuide(sub);
+          if (sub) post('/api/push/subscribe', sub.toJSON()).then(showChoices).catch(function () {
+            say('Could not load the saved alert choices. Reload to try again.');
+          });
+        }).catch(function () { show(null); }).finally(function () {
+          toggle.disabled = Notification.permission === 'denied';
+        });
+      }).catch(function () {});
+    function enablePush() {
+      return Notification.requestPermission().then(function (permission) {
+        if (permission !== 'granted') {
+          say('Permission was not granted, so nothing was turned on.');
+          return null;
+        }
+        return registration().then(function (reg) {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+        }).then(function (created) {
+          return post('/api/push/subscribe', created.toJSON()).then(function (saved) {
+            show(created);
+            showChoices(saved);
+          }, function (error) {
+            // Don't leave a browser subscription the server refused.
+            return created.unsubscribe().then(function () { throw error; });
+          });
+        });
+      });
+    }
+    toggle.addEventListener('click', function () {
+      toggle.disabled = true;
+      var change = guideOn ? current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        var endpoint = sub.endpoint;
+        return sub.unsubscribe().then(function () {
+          return post('/api/push/unsubscribe', { endpoint: endpoint });
+        }).then(function () {
+          dismissGuide();
+          show(null);
+        });
+      }) : enablePush();
+      change.catch(function (error) {
+        say('Could not change push notifications: ' + (error && error.message ? error.message : 'unknown error'));
+      }).finally(function () { toggle.disabled = Notification.permission === 'denied'; });
+    });
+    function sendTest(fromGuide) {
+      test.disabled = true;
+      if (guideAction) guideAction.disabled = true;
+      return current().then(function (sub) {
+        if (!sub) { show(null); return null; }
+        return post('/api/push/test', { endpoint: sub.endpoint }).then(function () {
+          say('Test sent. It should arrive within a few seconds, even with the dashboard closed.');
+          if (fromGuide === true && guideAction) {
+            guideTested = true;
+            guideAction.textContent = 'Configure notifications';
+          }
+        });
+      }).catch(function (error) {
+        return forgetIfGone(error).then(function (gone) {
+          if (!gone) say('Test failed: ' + (error && error.message ? error.message : 'unknown error'));
+        });
+      }).finally(function () {
+        test.disabled = false;
+        if (guideAction) guideAction.disabled = false;
+      });
+    }
+    test.addEventListener('click', sendTest);
+    if (hasPolicyUI) {
+      choices.addEventListener('change', function (event) {
+        if (!savedChoices || choices.disabled) return;
+        var name = choiceNames.find(function (key) { return choiceInputs[key] === event.target; });
+        if (!name) return;
+        var previous = savedChoices;
+        var next = {};
+        next[name] = choiceInputs[name].checked;
+        choices.disabled = true;
+        toggle.disabled = true;
+        if (choiceStatus) choiceStatus.textContent = 'Saving alert choices...';
+        current().then(function (sub) {
+          if (!sub) { show(null); return null; }
+          next.endpoint = sub.endpoint;
+          return post('/api/push/preferences', next).then(function (saved) {
+            showChoices(saved);
+            if (choiceStatus) choiceStatus.textContent = 'Alert choices saved.';
+          });
+        }).catch(function (error) {
+          return forgetIfGone(error).then(function (gone) {
+            if (gone) return;
+            showChoices(previous);
+            if (choiceStatus) choiceStatus.textContent = 'Could not save. Please try again.';
+          });
+        }).finally(function () {
+          choices.disabled = !savedChoices;
+          toggle.disabled = Notification.permission === 'denied';
+        });
+      });
+    }
+    if (guideAction && guideSkip) {
+      guideSkip.addEventListener('click', dismissGuide);
+      guideAction.addEventListener('click', function () {
+        if (guideTested) {
+          dismissGuide();
+          openSettingsModal('alerts');
+          var target = savedChoices ? choiceInputs.battery : toggle;
+          if (target && target.focus) target.focus();
+          return;
+        }
+        if (guideOn) { sendTest(true); return; }
+        guideAction.disabled = true;
+        toggle.disabled = true;
+        // Keep the permission request directly in the user's tap on iOS.
+        enablePush().catch(function (error) {
+          say('Could not turn on notifications: ' + (error.message || 'unknown error'));
+        }).finally(function () {
+          toggle.disabled = guideAction.disabled = Notification.permission === 'denied';
+          if (toggle.disabled) say('Notifications are blocked. You can allow them in system settings.');
+        });
+      });
+    }
+  })();
   // Two colour tiers. Rather than rejecting an inverted pair we nudge the red
   // bound below the amber one — the user sees what was saved and moves on.
   function saveO2Tiers() {
@@ -765,10 +1052,56 @@ SHELL_JS = """<script>
 
   // ---- get the app (PWA install + desktop download) ----
   var deferredInstall = null;
-  window.addEventListener('beforeinstallprompt', function (event) {
-    event.preventDefault();
-    deferredInstall = event;
-  });
+  var installOffer = byId('installOffer'), installOfferButton = byId('installOfferButton');
+  var installOfferHint = byId('installOfferHint');
+  var installOfferKey = 'owlet-mobile-install-tip-seen', installOfferDismissed = false;
+  var appleMobile = isAppleMobileBrowser();
+  var android = /Android/.test(navigator.userAgent);
+  var canInstallWebApp = window.isSecureContext && 'serviceWorker' in navigator &&
+    !tauriInvoke() && !window.__OWLET_SAMPLE_DATA__ && !isInstalledWebApp();
+  function rememberInstallOffer() {
+    installOfferDismissed = true;
+    try { localStorage.setItem(installOfferKey, '1'); } catch (_) {}
+  }
+  function maybeShowInstallOffer() {
+    if (!installOffer || !canInstallWebApp || installOfferDismissed ||
+        (!appleMobile && !android) || typeof installOffer.showModal !== 'function') return;
+    try { if (localStorage.getItem(installOfferKey) === '1') return; } catch (_) {}
+    installOfferHint.textContent = appleMobile
+      ? 'In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown, then tap Add.'
+      : 'In Chrome, open the browser menu and choose Install app or Add to Home screen.';
+    installOfferButton.hidden = !deferredInstall;
+    installOffer.showModal();
+    rememberInstallOffer();
+  }
+  function dismissInstallOffer() {
+    rememberInstallOffer();
+    if (installOffer && installOffer.open) installOffer.close();
+  }
+  function promptWebInstall() {
+    if (!deferredInstall) { openInstallModal(); return; }
+    var event = deferredInstall;
+    deferredInstall = null;
+    closeInstallModal();
+    if (installOffer && installOffer.open) installOffer.close();
+    Promise.resolve(event.prompt()).catch(openInstallModal);
+  }
+  if (canInstallWebApp) {
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      deferredInstall = event;
+      if (installOffer && installOffer.open) installOfferButton.hidden = false;
+      maybeShowInstallOffer();
+    });
+    window.addEventListener('appinstalled', dismissInstallOffer);
+    maybeShowInstallOffer();
+  }
+  if (installOfferButton) installOfferButton.addEventListener('click', promptWebInstall);
+  if (byId('installOfferSkip')) byId('installOfferSkip').addEventListener('click', dismissInstallOffer);
+  if (window.isSecureContext && 'serviceWorker' in navigator && !tauriInvoke() &&
+      !window.__OWLET_SAMPLE_DATA__) {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
   var installBackdrop = byId('installBackdrop');
   function openInstallModal() {
     if (!installBackdrop) return;
@@ -792,12 +1125,7 @@ SHELL_JS = """<script>
       if (event.target === installBackdrop) closeInstallModal();
     });
   }
-  if (byId('installPwaBtn')) byId('installPwaBtn').addEventListener('click', function () {
-    if (!deferredInstall) return;
-    deferredInstall.prompt();
-    deferredInstall = null;
-    closeInstallModal();
-  });
+  if (byId('installPwaBtn')) byId('installPwaBtn').addEventListener('click', promptWebInstall);
 
   // ---- notifications: shell bell, unread badge, toasts ----
   var bellButton = byId('shellBell');
@@ -1320,9 +1648,10 @@ SHELL_JS = """<script>
 
   // The native shell changes this same window's geometry when /desktop/mini
   // loads. No native commands are granted to the connected server.
-  var miniButton = byId('miniModeButton');
-  if (miniButton && window.__OWLET_MINI_MODE__) {
-    miniButton.hidden = false;
+  var miniTemplate = byId('miniModeButtonTemplate');
+  if (miniTemplate && window.__OWLET_MINI_MODE__ && !byId('desktopMiniEntry')) {
+    var miniButton = miniTemplate.content.firstElementChild.cloneNode(true);
+    miniTemplate.before(miniButton);
     window.owletOpenMiniMode = async function () {
       await accountReady;
       var url = new URL('/desktop/mini', window.location.origin);
@@ -1440,9 +1769,13 @@ def render_shell(
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Owlet" />
   <title>{html.escape(title)} · Owlet Dashboard</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   {THEME_RESOLVER}
-  <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/theme.css?v={THEME_VERSION}" />
   {head}
 </head>
 <body class="themed">
@@ -1451,7 +1784,7 @@ def render_shell(
       role="button" tabindex="0" aria-label="Data freshness — click to refresh"></span></a>
     <nav class="shell-tabs" aria-label="Views">{tabs_top}</nav>
     <span class="shell-side" id="profileMenuWrap">
-      <button id="miniModeButton" class="pp-link-btn" type="button" hidden title="Show the compact, always-on-top view">Mini Mode</button>
+      <template id="miniModeButtonTemplate"><button id="miniModeButton" class="pp-link-btn" type="button" title="Show the compact, always-on-top view">Mini Mode</button></template>
       <span class="bell-wrap">
         <button id="shellBell" class="shell-bell" type="button" aria-haspopup="true"
           aria-expanded="false" title="Notifications" aria-label="Notifications">
@@ -1534,6 +1867,34 @@ def render_shell(
     </span>
   </header>
   <main class="shell-main{' wide' if wide else ''}">
+    <dialog id="installOffer" class="mobile-install-tip" aria-labelledby="installOfferTitle"
+      aria-describedby="installOfferHint">
+      <h2 id="installOfferTitle">Install Owlet to get notifications</h2>
+      <p id="installOfferHint"></p>
+      <p>Open Owlet from your Home Screen, sign in, then tap <b>Enable alerts</b>
+        if your server supports them.</p>
+      <div class="pp-seg">
+        <button type="button" id="installOfferButton" hidden>Install web app</button>
+        <button type="button" id="installOfferSkip" autofocus>Got it</button>
+      </div>
+    </dialog>
+    <section id="pushGuide" class="push-guide" aria-labelledby="pushGuideTitle" hidden>
+      <span class="push-guide-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21a2 2 0 0 0 4 0"/>
+        </svg>
+      </span>
+      <div class="set-lab push-guide-copy">
+        <b id="pushGuideTitle">Get Owlet alerts on this device</b>
+        <small id="pushGuideHint" aria-live="polite">Get battery and base station alerts even when
+          the dashboard is closed.</small>
+      </div>
+      <div class="push-guide-actions">
+        <button class="push-guide-action" type="button" id="pushGuideAction">Enable alerts</button>
+        <button type="button" id="pushGuideSkip">Not now</button>
+      </div>
+    </section>
 {body}
   </main>
   <footer class="shell-footer">Retrospective trend viewing only — not a medical monitor or alert
@@ -1645,6 +2006,24 @@ def render_shell(
                 <option value="88">Below 88%</option>
                 <option value="86">Below 86%</option>
               </select>
+            </div>
+            <div class="set-row" id="pushRow" hidden>
+              <div class="set-lab"><b>Push notifications on this device</b><small id="pushHint">Get
+                device alerts such as low sock battery even when the dashboard is closed.</small></div>
+              <div class="pp-seg" role="group" aria-label="Push notifications">
+                <button type="button" id="pushToggle">Turn on</button>
+                <button type="button" id="pushTest" hidden>Send test</button>
+              </div>
+              <fieldset id="pushChoices" class="push-choices" hidden disabled>
+                <legend>Send me phone alerts for</legend>
+                <label><input type="checkbox" id="pushBatteryChoice"> Sock battery (low or critical)</label>
+                <label><input type="checkbox" id="pushPowerChoice"> Base Station power loss</label>
+                <label><input type="checkbox" id="pushOxygenChoice"> Owlet low or critical oxygen</label>
+                <label><input type="checkbox" id="pushMonitoringChoice"> Monitoring interrupted</label>
+                <small id="pushChoiceStatus" aria-live="polite"></small>
+                <small>These choices apply to this device only. Repeats are limited to every 2 minutes
+                  for oxygen and 5 minutes for interruptions. Keep Owlet's own alerts on; push can be late or missed.</small>
+              </fieldset>
             </div>
             <div class="set-row">
               <div class="set-lab"><b>Oxygen colour thresholds</b><small id="o2TierHint">Where an oxygen
@@ -1780,7 +2159,7 @@ def render_shell(
             instance — your data stays wherever this page is hosted.</p>
           <button id="installPwaBtn" class="install-cta" type="button" hidden>Install web app</button>
           <p class="install-hint">
-            <b>iPhone / iPad:</b> Share → <b>Add to Home Screen</b>.<br>
+            <b>iPhone / iPad (Safari):</b> Share → <b>Add to Home Screen</b>. Turn on <b>Open as Web App</b> if shown, then tap Add.<br>
             <b>Android (Chrome):</b> menu ⋮ → <b>Install app</b> / Add to Home Screen.<br>
             <b>Desktop Chrome / Edge:</b> the install icon at the right of the address
             bar, or menu → <b>Install Owlet Dashboard</b>.

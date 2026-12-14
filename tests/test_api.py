@@ -586,6 +586,8 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert 'rel="icon" type="image/png" sizes="32x32" href="/icon-32.png"' in response.text
     assert 'rel="apple-touch-icon" sizes="180x180" href="/icon-180.png"' in response.text
     assert "serviceWorker" in response.text
+    from app.shell import THEME_VERSION
+    assert f'/theme.css?v={THEME_VERSION}' in response.text
     assert "offlineBands" in response.text
     assert "rgba(100, 116, 139, 0.14)" in response.text
     assert "Device offline / sock off" in response.text
@@ -844,7 +846,8 @@ async def test_pwa_assets_are_served(tmp_path):
     assert {icon["sizes"] for icon in payload["icons"]} >= {"32x32", "192x192", "512x512"}
     assert worker.status_code == 200
     assert "CACHE_NAME" in worker.text
-    assert "owlet-dashboard-v3" in worker.text
+    assert "owlet-dashboard-v5" in worker.text
+    assert "IMMUTABLE.concat(['/manifest.webmanifest'])" in worker.text
     assert "networkFirst" in worker.text     # styles/scripts/navigations must not be served cache-first
     assert "/favicon.ico" in worker.text
     assert "/logo.svg" in worker.text
@@ -899,7 +902,9 @@ async def test_share_link_serves_read_only_dashboard_and_api_without_basic_auth(
     assert f'const API_BASE = "/share/{token}";' in dashboard.text
     assert "Shared read-only view" in dashboard.text
     assert 'rel="manifest"' not in dashboard.text
-    assert "serviceWorker.register" in dashboard.text
+    assert "serviceWorker.register" not in dashboard.text
+    assert 'id="installOffer"' not in dashboard.text
+    assert 'id="pushGuide"' not in dashboard.text
     assert readings.status_code == 200
     assert readings.json()[0]["heart_rate"] == 120
     assert "raw" not in readings.json()[0]
@@ -1650,3 +1655,17 @@ async def test_poller_stop_is_bounded_when_read_hangs():
 
     # let the shielded task unwind so it doesn't leak into other tests
     await asyncio.sleep(2.5)
+
+
+def test_login_only_offers_web_install_on_web():
+    from app.auth_pages import login_page
+
+    web = login_page()
+    assert 'rel="manifest" href="/manifest.webmanifest"' in web
+    assert 'id="loginInstallOffer"' not in web
+    assert "navigator.serviceWorker.register('/sw.js')" in web
+    assert 'id="pushGuide"' not in web
+
+    desktop = login_page(desktop_mode=True)
+    assert 'rel="manifest"' not in desktop
+    assert 'id="loginInstallOffer"' not in desktop

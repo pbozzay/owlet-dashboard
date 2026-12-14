@@ -23,7 +23,7 @@ from app.analytics import (
     build_rollups,
     resolve_o2_thresholds,
 )
-from app.auth_routes import current_user, require_user
+from app.auth_routes import SESSION_COOKIE, current_user, require_user
 from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
 from app.config import Settings
@@ -36,13 +36,17 @@ from app.owlet_client import OwletClient
 from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
+from app.push import PushService, is_allowed_endpoint
+from app.push_store import (
+    PUSH_ALL_CATEGORIES, PUSH_BASE_POWER, PUSH_BATTERY, PUSH_MONITORING, PUSH_OXYGEN, PushStore,
+)
 from app.pwa import MANIFEST, SERVICE_WORKER_JS
 from app.quality import is_offline_reading
 from app.ratelimit import RateLimiter
 from app.rhythm_rollups import BUCKETS as RHYTHM_BUCKETS
 from app.rhythm_rollups import RhythmRollups
 from app.rhythms_page import render_rhythms_page
-from app.security import hash_password
+from app.security import hash_password, hash_token
 from app.store import ReadingStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -124,11 +128,15 @@ def create_app(
     settings: Settings | None = None,
     start_poller: bool = True,
     auth_store: AuthStore | None = None,
+    push: PushService | None = None,
     desktop_sample: DesktopSampleHost | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     store = store or ReadingStore(settings.database_path)
     auth_store = auth_store or AuthStore(settings.database_path)
+    push = push or PushService.from_settings(settings, PushStore(store.db_path))
+    if push.interruption_active is None:
+        push.interruption_active = store.monitoring_interruption_active
     state: dict[str, object] = {"store": store}
     rollup_cache: dict[tuple, tuple[float, dict]] = {}
     rhythm_rollups = RhythmRollups(store)
@@ -137,6 +145,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         await store.init()
         await auth_store.init()
+        await push.store.init()
         if settings.seed_default_admin and await auth_store.get_user_by_email("admin") is None:
             await auth_store.create_user("admin", hash_password("password"))
             logger.warning(
@@ -168,6 +177,7 @@ def create_app(
                             password=account.get("owlet_password"),
                             history_days=settings.history_days,
                             history_interval_seconds=settings.history_interval_seconds,
+                            event_sink=push.enqueue,
                         )
                         poller.start()
                         pollers.append(poller)
@@ -198,6 +208,7 @@ def create_app(
                         account_id=default_account_id,
                         history_days=settings.history_days,
                         history_interval_seconds=settings.history_interval_seconds,
+                        event_sink=push.enqueue,
                     )
                     poller.start()
                     pollers.append(poller)
@@ -210,9 +221,15 @@ def create_app(
                 state["pollers"] = pollers
                 state["clients"] = clients
         rollup_task = asyncio.create_task(rhythm_rollups.run()) if start_poller and not remote_mode else None
+        # Sending runs in its own task so a slow push service never touches polling.
+        push_task = asyncio.create_task(push.run(), name="owlet-web-push") if push.available else None
         try:
             yield
         finally:
+            if push_task is not None:
+                push_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await push_task
             if desktop_sample is not None:
                 await desktop_sample.close()
             if rollup_task is not None:
@@ -229,6 +246,7 @@ def create_app(
     app.state.settings = settings
     app.state.auth_store = auth_store
     app.state.rate_limiter = RateLimiter()
+    app.state.push = push
     app.include_router(auth_router)
 
     @app.middleware("http")
@@ -589,6 +607,7 @@ def create_app(
                         store, account_id, region, client_for_poller, settings.history_days
                     ),
                     history_interval_seconds=settings.history_interval_seconds,
+                    event_sink=push.enqueue,
                 )
                 poller.start()
                 live.append(poller)
@@ -1021,6 +1040,108 @@ def create_app(
     async def mark_notifications_read(account: int | None = Query(default=None, ge=1), user: dict = Depends(require_user)):
         marked = await store.mark_notifications_read(account_ids=await _scope(user, account))
         return {"ok": True, "marked": marked}
+
+    # Web Push: signed-in users only, and deliberately no /share/ twins — a
+    # read-only link must never be able to register a device.
+    @app.get("/api/push/config")
+    async def push_config(user: dict = Depends(require_user)):
+        return {
+            "enabled": push.available,
+            "public_key": push.public_key if push.available else None,
+        }
+
+    push_categories = {
+        "battery": PUSH_BATTERY, "base_power": PUSH_BASE_POWER,
+        "oxygen": PUSH_OXYGEN, "monitoring": PUSH_MONITORING,
+    }
+
+    def _push_preferences(mask: int) -> dict[str, bool]:
+        return {name: bool(mask & bit) for name, bit in push_categories.items()}
+
+    def _push_endpoint(payload: dict[str, object]) -> str:
+        endpoint = str(payload.get("endpoint") or "").strip()
+        if len(endpoint) > 2048 or not is_allowed_endpoint(endpoint):
+            raise HTTPException(status_code=400, detail="Unsupported push endpoint")
+        return endpoint
+
+    @app.post("/api/push/subscribe")
+    async def push_subscribe(
+        request: Request, payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)
+    ):
+        if not push.available:
+            raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
+        if not app.state.rate_limiter.allow(f"push-sub:{user['id']}", max_hits=20, window_seconds=3600):
+            raise HTTPException(status_code=429, detail="Too many attempts; try again later")
+        endpoint = _push_endpoint(payload)
+        keys = payload.get("keys")
+        p256dh = str(keys.get("p256dh") or "") if isinstance(keys, dict) else ""
+        auth = str(keys.get("auth") or "") if isinstance(keys, dict) else ""
+        if not (0 < len(p256dh) <= 256 and 0 < len(auth) <= 128):
+            raise HTTPException(status_code=400, detail="Invalid subscription keys")
+        label = str(payload.get("label") or "")[:80]
+        # Tie the device to this login so signing out can switch it off server-side.
+        session = request.cookies.get(SESSION_COOKIE)
+        saved = await push.store.save_subscription(
+            user["id"],
+            endpoint=endpoint,
+            p256dh=p256dh,
+            auth=auth,
+            label=label,
+            session_hash=hash_token(session) if session else None,
+        )
+        if not saved:
+            raise HTTPException(status_code=409, detail="Too many devices; remove one first")
+        info = await push.store.get_subscription(endpoint, user_id=user["id"])
+        if info is None:
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        return {"ok": True, **_push_preferences(info["event_mask"])}
+
+    @app.post("/api/push/preferences")
+    async def push_preferences(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):
+        if not push.available:
+            raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
+        endpoint = _push_endpoint(payload)
+        mask, changed = 0, 0
+        for name, bit in push_categories.items():
+            if name not in payload:
+                continue
+            enabled = payload[name]
+            if not isinstance(enabled, bool):
+                raise HTTPException(status_code=422, detail="Alert choices must be true or false")
+            changed |= bit
+            if enabled:
+                mask |= bit
+        if not changed:
+            raise HTTPException(status_code=422, detail="No alert choices were provided")
+        saved = await push.store.set_event_mask(
+            endpoint, user_id=user["id"], event_mask=mask, preserve_mask=PUSH_ALL_CATEGORIES & ~changed,
+        )
+        if saved is None:
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        return {"ok": True, **_push_preferences(saved)}
+
+    @app.post("/api/push/unsubscribe")
+    async def push_unsubscribe(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):
+        endpoint = str(payload.get("endpoint") or "").strip()
+        removed = await push.store.delete_subscription(endpoint, user_id=user["id"])
+        return {"ok": True, "removed": removed}
+
+    @app.post("/api/push/test")
+    async def push_test(payload: dict[str, object] = JSON_BODY, user: dict = Depends(require_user)):
+        if not push.available:
+            raise HTTPException(status_code=404, detail="Web Push is not enabled on this server")
+        if not app.state.rate_limiter.allow(f"push-test:{user['id']}", max_hits=5, window_seconds=600):
+            raise HTTPException(status_code=429, detail="Too many test notifications; try again later")
+        endpoint = str(payload.get("endpoint") or "").strip()
+        subscription = await push.store.get_subscription(endpoint, user_id=user["id"])
+        if subscription is None:
+            raise HTTPException(status_code=404, detail="This device is not subscribed")
+        result = await push.send_test(subscription)
+        if result == "gone":
+            raise HTTPException(status_code=410, detail="This device's subscription expired; enable it again")
+        if result != "sent":
+            raise HTTPException(status_code=502, detail="The push service did not accept the notification")
+        return {"ok": True}
 
     @app.get("/api/events")
     async def care_events(

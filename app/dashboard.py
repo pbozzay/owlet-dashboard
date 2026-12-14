@@ -4,7 +4,6 @@ app shell for signed-in users; share links get a standalone themed page."""
 from app.shell import THEME_RESOLVER, render_shell
 
 DATA_HEAD = r"""  <meta name="theme-color" content="#122033" />
-  __PWA_HEAD__
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
@@ -3034,10 +3033,6 @@ DATA_BODY = r"""
       if (secondsUntilRefresh === 0) safeRefresh();
     }
 
-    function updateInstallButton() {
-      // The shell owns the install button now; kept as a no-op because the
-      // service-worker registration callback still references it.
-    }
 
     function closeProfileMenu() {
       el('profileMenu')?.classList.add('hidden');
@@ -3171,9 +3166,6 @@ DATA_BODY = r"""
       el(id)?.addEventListener('dblclick', resetZoom);
     });
     window.addEventListener('resize', () => { renderDeviceOptions(); renderProfileMenu(); updateRefreshButton(); renderCharts({ deferTrend: true }); renderRollups(); updatePanControl(); });
-    if ('serviceWorker' in navigator && !SHARE_MODE) {
-      window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').then(updateInstallButton).catch(updateInstallButton));
-    }
     (function applyFocusParam() {
       // Deep-link contract: /data?focus=<ISO>&span=<minutes> zooms to that window.
       const params = new URLSearchParams(window.location.search);
@@ -3208,7 +3200,6 @@ DATA_BODY = r"""
       readingsTableSignature = '';
       safeRefresh({ resetZoom: true, force: true });
     });
-    updateInstallButton();
     attachReadingsTableSelection();
     (async function bootWorkbench() {
       // Resilient boot: transient failures (server warming, brief 500s) retry
@@ -3234,15 +3225,7 @@ DATA_BODY = r"""
 
 def render_dashboard(api_base: str = "", *, share_mode: bool = False) -> str:
     newline = chr(10)
-    pwa_links = [
-        '<link rel="manifest" href="/manifest.webmanifest" />',
-        '<link rel="icon" href="/favicon.ico" sizes="any" />',
-        '<link rel="icon" type="image/svg+xml" href="/logo.svg" />',
-        '<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />',
-        '<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />',
-    ]
-    pwa_head = "" if share_mode else ("  " + (newline + "  ").join(pwa_links))
-    head = DATA_HEAD.replace("__PWA_HEAD__", pwa_head)
+    head = DATA_HEAD
     if share_mode:
         parts = [
             "<!doctype html>",

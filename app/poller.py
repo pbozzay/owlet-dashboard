@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 ReadOnce = Callable[[], Awaitable[OwletReading]]
 TokenSnapshot = Callable[[], dict[str, Any]]
+# (account_id, alert events that just started) -> None; must not block.
+EventSink = Callable[[int | None, list[Any]], None]
 
 
 class HistoryJob(Protocol):
@@ -68,7 +70,9 @@ class Poller:
         history_interval_seconds: float = 24 * 3600,
         history_initial_delay_seconds: float = 60,
         history_retry_seconds: float = 3600,
+        event_sink: EventSink | None = None,
     ):
+        self.event_sink = event_sink
         self.store = store
         self.read_once = read_once
         self.interval_seconds = interval_seconds
@@ -115,7 +119,8 @@ class Poller:
         while not self._stop.is_set():
             try:
                 reading = await self.read_once()
-                await self.store.insert_reading(reading, account_id=self.account_id)
+                started = await self.store.insert_reading(reading, account_id=self.account_id)
+                self._announce(started)
                 await self._check_custom_alert(reading)
                 await self._persist_tokens()
                 logger.info(
@@ -137,6 +142,16 @@ class Poller:
             except Exception:
                 logger.exception("Readiness report failed; will retry")
             await asyncio.sleep(self.interval_seconds)
+
+    def _announce(self, events: Any) -> None:
+        """Offer just-stored alert events to the sink (Web Push). The sink only
+        queues; whatever it does, a failure here must not cost a poll cycle."""
+        if not events or self.event_sink is None:
+            return
+        try:
+            self.event_sink(self.account_id, events)
+        except Exception:
+            logger.exception("event sink failed")
 
     async def restart_history(self, enabled: bool) -> None:
         if self._history_task is not None:
@@ -348,6 +363,7 @@ async def create_account_poller(
     password: str | None = None,
     history_days: int = 0,
     history_interval_seconds: float = 24 * 3600,
+    event_sink: EventSink | None = None,
 ) -> tuple[Poller, OwletClient]:
     client = OwletClient(
         email=account.get("email") or None,
@@ -375,6 +391,7 @@ async def create_account_poller(
         token_snapshot=lambda: client.tokens,
         history=history_for_client(store, int(account["id"]), client.region, client, history_days),
         history_interval_seconds=history_interval_seconds,
+        event_sink=event_sink,
     )
     return poller, client
 
@@ -389,6 +406,7 @@ async def create_owlet_poller(
     *,
     history_days: int = 0,
     history_interval_seconds: float = 24 * 3600,
+    event_sink: EventSink | None = None,
 ) -> tuple[Poller, OwletClient]:
     account = {
         "id": account_id,
@@ -405,4 +423,5 @@ async def create_owlet_poller(
         password=password,
         history_days=history_days,
         history_interval_seconds=history_interval_seconds,
+        event_sink=event_sink,
     )

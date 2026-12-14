@@ -722,7 +722,9 @@ class ReadingStore:
             )
             await db.commit()
 
-    async def insert_reading(self, reading: OwletReading, account_id: int) -> None:
+    async def insert_reading(self, reading: OwletReading, account_id: int) -> list[NotificationEvent]:
+        """Store a live reading. Returns the alert events that began with it
+        (already committed), so callers can react without re-reading the table."""
         await self.init()
         if not account_id:
             raise ValueError("account_id is required")
@@ -773,9 +775,10 @@ class ReadingStore:
                     1 if reading.charging else 0,
                 ),
             )
-            await self._insert_notification_rows(db, reading, account_id=account_id)
+            started = await self._insert_notification_rows(db, reading, account_id=account_id)
             await db.commit()
         await self._maybe_update_device_snapshot(reading, account_id)
+        return started
 
     async def _maybe_update_device_snapshot(self, reading: OwletReading, account_id: int) -> None:
         """Keep one full copy of the device payload per sock, re-written only
@@ -1777,16 +1780,46 @@ class ReadingStore:
         reading: OwletReading,
         *,
         account_id: int,
-    ) -> None:
+    ) -> list[NotificationEvent]:
         await self._insert_battery_threshold(db, reading, account_id)
         current_events = extract_notifications(reading)
         if not current_events:
-            return
+            return []
         previous = await self._previous_reading(db, reading, account_id=account_id)
         previous_types = {event.event_type for event in extract_notifications(previous)} if previous else set()
-        for event in current_events:
-            if event.event_type not in previous_types:
-                await self._insert_notification_event(db, event, account_id=account_id)
+        started = [event for event in current_events if event.event_type not in previous_types]
+        for event in started:
+            await self._insert_notification_event(db, event, account_id=account_id)
+        return started
+
+    async def monitoring_interruption_active(
+        self, account_id: int, device_serial: str, since: str,
+    ) -> bool:
+        """Check the entire episode; a normal or charging reading ends it."""
+        await self.init()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                SELECT device_serial, recorded_at, heart_rate, oxygen_saturation, battery,
+                       movement, sleep_state, skin_temperature, raw_json,
+                       battery_minutes, movement_bucket, oxygen_10_av, signal_strength, charging
+                FROM readings
+                WHERE account_id = ? AND device_serial = ? AND recorded_at >= ?
+                ORDER BY recorded_at
+                """,
+                (account_id, device_serial, since),
+            )
+            rows = await cursor.fetchall()
+        if not rows:
+            return False
+        for row in rows:
+            reading = self._row_to_reading(row)
+            if reading.charging or not any(
+                event.event_type in {"sock_disconnected", "sock_off"}
+                for event in extract_notifications(reading)
+            ):
+                return False
+        return True
 
     async def _insert_battery_threshold(
         self, db: aiosqlite.Connection, reading: OwletReading, account_id: int,

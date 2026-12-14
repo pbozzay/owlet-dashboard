@@ -14,7 +14,8 @@ See live readings, keep your own history, and explore sleep and oxygen trends fr
 
 - **Mini Mode:** A borderless, always-on-top card for live oxygen, heart rate, and battery. Drag or resize it, click a tile for its live graph, or pin it across Windows virtual desktops. It remembers where you left it.
 - **Live dashboard:** Watch vitals and battery, pan and zoom synchronized charts, distinguish offline gaps from actual readings, and export the filtered readings as CSV.
-- **Mobile web app (PWA):** Open your hosted dashboard in Safari on iPhone or Chrome on Android. Add it to your Home Screen for one-tap access to the touch-friendly dashboard. Mobile Web Push is a separate feature and isn’t included here.
+- **Mobile web app (PWA):** Open your self-hosted dashboard on a phone or tablet. A one-time tip after sign-in shows how to add it to your Home Screen.
+- **Optional Web Push:** Enable [Web Push](docs/web-push.md) on your server. The installed mobile app walks you through **Enable alerts → Send test → Configure notifications**. On a supported desktop browser, opt in from **Settings → Alerts & reports** without installing anything. Choose battery, base-station power, Owlet oxygen, and monitoring interruption alerts per device. Keep Owlet's own alerts enabled.
 - **Sleep and oxygen trends:** Use **Tonight** for the night report and **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
 - **Local history and backfill:** Keep your own SQLite history. Import older Owlet averages where available to fill gaps without replacing full-detail readings. Short dips can be lost in the imported averages.
 - **Windows background mode:** Close to the tray and keep collecting while your PC stays awake. The tray can show native alerts; quit from the tray or turn background mode off in settings.
@@ -106,9 +107,17 @@ Region options: `world` (typical US/global account) or `europe` (EU account).
 - [Deployment, reverse proxy, and privacy](docs/deployment.md)
 - [Local development, API reference, and tests](docs/development.md)
 - [How reading rollups work](docs/reading-rollups.md)
+- [Optional Web Push setup](docs/web-push.md)
+
+## Contributors and inspiration
+
+- [claroscuro24](https://github.com/claroscuro24) built Web Push and fixed the reconnect edge case ([#19](https://github.com/pbozzay/owlet-dashboard/pull/19)).
+- [CosminNechifor](https://github.com/CosminNechifor) added Owlet history backfill ([#1](https://github.com/pbozzay/owlet-dashboard/pull/1)).
+- [albertominetti](https://github.com/albertominetti) contributed Rhythms resolution controls, history lookback and timezone fixes, and the rollup precompute idea ([#2](https://github.com/pbozzay/owlet-dashboard/pull/2), [#13](https://github.com/pbozzay/owlet-dashboard/pull/13), [#15](https://github.com/pbozzay/owlet-dashboard/pull/15)).
+- [tthom289](https://github.com/tthom289) added the baby pronouns setting ([#4](https://github.com/pbozzay/owlet-dashboard/pull/4)).
+- [petemess95](https://github.com/petemess95)'s independent Windows widget inspired Mini Mode ([#20](https://github.com/pbozzay/owlet-dashboard/pull/20)).
 
 ## Roadmap
 
-- Opt-in Web Push for phone notifications.
 - Configurable retention and downsampling, and reusable daily sleep rollups.
 - CSV API endpoint and optional Prometheus/Grafana metrics.

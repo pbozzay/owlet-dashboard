@@ -151,6 +151,7 @@ def create_sample_app(db: Path, *, ticking: bool = True, desktop_exit: bool = Fa
     settings = Settings(
         _env_file=None, database_path=db, desktop_mode=False, seed_default_admin=False,
         owlet_email=None, owlet_password=None, owlet_share_token=None, history_backfill=False,
+        WEB_PUSH_ENABLED=False,
     )
     store = ReadingStore(db)
     app = create_app(store=store, settings=settings, start_poller=False)

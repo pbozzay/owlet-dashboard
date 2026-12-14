@@ -101,3 +101,19 @@ def test_demo_refuses_existing_database_path(tmp_path: Path):
     with pytest.raises(ValueError, match="fresh database"):
         create_sample_app(target)
     assert target.read_bytes() == b"unchanged"
+
+
+def test_desktop_sample_keeps_push_disabled_even_with_live_push_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("WEB_PUSH_ENABLED", "true")
+    monkeypatch.setenv("WEB_PUSH_CONTACT", "mailto:review@example.com")
+    key_path = tmp_path / "live-vapid.pem"
+    monkeypatch.setenv("WEB_PUSH_VAPID_KEY_FILE", str(key_path))
+    sample = create_sample_app(tmp_path / "sample.sqlite", ticking=False)
+
+    with TestClient(sample, base_url=DEMO_ORIGIN, client=LOCAL) as client:
+        assert not sample.state.push.available
+        response = client.post("/sample/scenario", data={"name": "low-battery"},
+                               headers={"Origin": DEMO_ORIGIN}, follow_redirects=False)
+        assert response.status_code == 303
+        assert client.get("/api/mini").json()["reading"]["battery"] == 8
+        assert not key_path.exists()

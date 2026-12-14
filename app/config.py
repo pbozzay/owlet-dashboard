@@ -47,6 +47,12 @@ class Settings(BaseSettings):
         default=24, alias="HISTORY_BACKFILL_INTERVAL_HOURS"
     )
 
+    # Opt-in Web Push for device/technical events; see app/push.py. The contact
+    # is the VAPID "sub" claim (mailto: or https: URL) push services require.
+    web_push_enabled: bool = Field(default=False, alias="WEB_PUSH_ENABLED")
+    web_push_contact: str | None = Field(default=None, alias="WEB_PUSH_CONTACT")
+    web_push_vapid_key_file: Path | None = Field(default=None, alias="WEB_PUSH_VAPID_KEY_FILE")
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
 
     @property
@@ -60,6 +66,10 @@ class Settings(BaseSettings):
     @property
     def share_enabled(self) -> bool:
         return bool(self.owlet_share_token)
+
+    @property
+    def vapid_key_path(self) -> Path:
+        return self.web_push_vapid_key_file or self.database_path.parent / "vapid_private.pem"
 
     @property
     def history_days(self) -> int:

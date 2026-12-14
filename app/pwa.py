@@ -35,7 +35,7 @@ MANIFEST = {
 }
 
 SERVICE_WORKER_JS = """
-const CACHE_NAME = 'owlet-dashboard-v3';
+const CACHE_NAME = 'owlet-dashboard-v5';
 // Only truly immutable assets are safe to serve cache-first. Styles and
 // scripts change with every release, so they go network-first below —
 // otherwise one stale theme.css leaves the app half-styled until the
@@ -52,7 +52,8 @@ const IMMUTABLE = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(IMMUTABLE.concat(['/', '/manifest.webmanifest'])))
+      // Installing before sign-in must not cache the login redirect under /.
+      .then(cache => cache.addAll(IMMUTABLE.concat(['/manifest.webmanifest'])))
       .then(() => self.skipWaiting())
   );
 });
@@ -90,6 +91,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/api/')) return;
   if (url.pathname.startsWith('/share/')) return;
+  if (['/login', '/signup', '/onboarding'].includes(url.pathname)) return;
   if (url.pathname === '/desktop/mini') return; // same-session view, never an offline copy
 
   // Navigations are network-first: always serve the freshest shell when
@@ -115,5 +117,36 @@ self.addEventListener('fetch', event => {
 
   // theme.css, insights.js, manifest — fresh when online, cached offline
   event.respondWith(networkFirst(request));
+});
+
+// Web Push (opt-in, see app/push.py). The server only ever sends fixed generic
+// text; details stay behind the login. iOS requires every push to show a
+// notification, so there is always a fallback body.
+self.addEventListener('push', event => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (error) { data = {}; }
+  event.waitUntil(self.registration.showNotification(String(data.title || 'Owlet Dashboard'), {
+    body: String(data.body || 'Open the dashboard to check your device.'),
+    tag: String(data.tag || 'owlet-push'),
+    icon: '/icon-192.png',
+    badge: '/icon-192.png'
+  }));
+});
+
+// Always land on the app itself — never a URL taken from the push payload.
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async list => {
+      const dashboardRoutes = new Set(['/', '/night', '/rhythms', '/data']);
+      for (const client of list) {
+        const url = new URL(client.url);
+        if (url.origin !== self.location.origin || !dashboardRoutes.has(url.pathname) ||
+            typeof client.focus !== 'function') continue;
+        try { return await client.focus(); } catch (_) { /* tab closed while focusing */ }
+      }
+      return self.clients.openWindow('/');
+    })
+  );
 });
 """.strip()
