@@ -2,9 +2,13 @@
 
 See live readings, keep your own history, and explore sleep and oxygen trends from an Owlet Dream Sock or Smart Sock.
 
-<img src="docs/screenshots/owlet-dashboard-demo.gif" width="1000" alt="11-second sample-data demo: mobile Today and Tonight, the full Windows dashboard, a floating Mini Mode card, and an illustrated phone push notification.">
+**Run it as a desktop app or a web service.** The Windows app can collect on your PC without a separate server. Or [self-host the Owlet Dashboard server](#run-with-docker-recommended) on Docker, Unraid, or an always-on computer. That server collects the readings and serves the same dashboard in any browser. On your phone, you can install that dashboard as a web app (PWA).
 
-<sub>Mobile web app → Windows dashboard → always-on-top Mini Mode → optional Web Push. Readings are simulated and the phone alert is illustrated.</sub>
+| Windows desktop app | Self-hosted web app on iPhone |
+| :---: | :---: |
+| <img src="docs/screenshots/owlet-desktop-demo.gif" width="480" alt="Click Mini Mode, keep working in another app, pin across Windows virtual desktops, and see the card turn red during a simulated oxygen drop."> | <img src="docs/screenshots/owlet-mobile-demo.gif" width="480" alt="Open the self-hosted dashboard in Safari, add it to the Home Screen, enable Web Push, and see an illustrated test notification."> |
+
+<sub>Separate sample-data loops. The Windows workspaces, iPhone install steps, and lock screen are illustrated. No live readings or notifications were used.</sub>
 
 **Choose how you run it:**
 
