@@ -170,20 +170,32 @@ NIGHT_SCRIPTS = """<script>
     }
 
     function measurementQuality(buckets) {
-      // How much of the time the sock was in use actually produced readings.
-      // This describes the measurement, not the baby: a loose sock or a sock
-      // out of range of the Base Station leaves gaps here.
-      const times = buckets.filter(row => row.avg_oxygen_saturation != null)
-        .map(row => new Date(row.bucket_start).getTime()).sort((a, b) => a - b);
-      if (!times.length) return null;
       const step = BUCKET_SEC * 1000;
-      const slots = Math.round((times[times.length - 1] - times[0]) / step) + 1;
-      let gaps = 0, longestGapSec = 0;
-      for (let i = 1; i < times.length; i++) {
-        const missing = Math.round((times[i] - times[i - 1]) / step) - 1;
-        if (missing > 0) { gaps++; longestGapSec = Math.max(longestGapSec, missing * BUCKET_SEC); }
+      const slots = new Map();
+      for (const row of buckets) {
+        const source = row.live_oxygen_samples > 0 ? 'live' : row.backfill_oxygen_samples > 0 ? 'imported' : '';
+        if (!source) continue;
+        const time = new Date(row.bucket_start).getTime();
+        if (!Number.isFinite(time)) continue;
+        if (slots.get(time) !== 'live') slots.set(time, source);
       }
-      return { percent: Math.round(times.length / slots * 100), gaps, longestGapSec };
+      if (!slots.size) return null;
+      const times = [...slots.keys()].sort((a, b) => a - b);
+      let live = 0, imported = 0, gaps = 0, longestGapSec = 0, gap = 0;
+      for (let time = times[0]; time <= times[times.length - 1]; time += step) {
+        const source = slots.get(time);
+        if (source === 'live') {
+          live++;
+          gap = 0;
+        } else {
+          if (source === 'imported') imported++;
+          if (gap === 0) gaps++;
+          gap += BUCKET_SEC;
+          longestGapSec = Math.max(longestGapSec, gap);
+        }
+      }
+      const total = Math.round((times[times.length - 1] - times[0]) / step) + 1;
+      return { live, imported, total, gaps: live ? gaps : 0, longestGapSec: live ? longestGapSec : 0 };
     }
 
     function dipEvents(buckets) {
@@ -266,14 +278,12 @@ NIGHT_SCRIPTS = """<script>
 
     function renderQuality(quality) {
       if (!quality) return '';
-      const detail = quality.gaps
-        ? `${quality.gaps} gap${quality.gaps === 1 ? '' : 's'} · longest ${fmtDur(quality.longestGapSec)}`
-        : 'no gaps';
-      return `<div class="stat card" title="Share of the time between the first and last reading that has readings. Gaps usually mean the sock was off, loose, or out of range of the Base Station."><b>${quality.percent}%</b><span>of the night measured</span>
-          <span class="sub">${detail}</span></div>`;
+      const imported = quality.imported ? ` · ${quality.imported} with imported averages only` : '';
+      const gap = quality.longestGapSec ? ` · longest gap in live data ${fmtDur(quality.longestGapSec)}` : '';
+      return `<p class="week-note"><b>Live oxygen:</b> ${quality.live} of ${quality.total} five-minute blocks between the first and last oxygen readings${imported}${gap}.</p>`;
     }
 
-    function renderStats(stats, dips, quality) {
+    function renderStats(stats, dips) {
       const minO2Text = stats.minO2 != null
         ? `<b>${Math.round(stats.minO2)}%</b><span>lowest O₂</span><span class="sub">${stats.minO2At ? 'at ' + fmtClock(stats.minO2At) : ''}</span>` : `<b>—</b><span>lowest O₂</span>`;
       return `<div class="stats">
@@ -283,7 +293,6 @@ NIGHT_SCRIPTS = """<script>
         <div class="stat card ${stats.minO2 != null && stats.minO2 < O2.critical ? 'alert' : stats.minO2 != null && stats.minO2 < O2.warn ? 'warnish' : ''}">${minO2Text}</div>
         <div class="stat card"><b>${stats.avgHr != null ? Math.round(stats.avgHr) : '—'}</b><span>avg heart rate (bpm)</span></div>
         <div class="stat card ${dips.length ? 'alert' : 'calm'}"><b>${dips.length}</b><span>O₂ dips below ${O2.warn}%</span></div>
-        ${renderQuality(quality)}
       </div>`;
     }
 
@@ -381,7 +390,8 @@ NIGHT_SCRIPTS = """<script>
           Readings appear once the sock has been worn overnight.</div>` + renderWeek();
         return;
       }
-      el('content').innerHTML = renderStats(stats, dips, measurementQuality(buckets)) + renderTimeline(win, buckets)
+      el('content').innerHTML = renderStats(stats, dips) + renderQuality(measurementQuality(buckets))
+        + renderTimeline(win, buckets)
         + renderEvents(dips) + renderWeek();
     }
 
