@@ -86,17 +86,18 @@ test('Not now persists without granting permission or subscribing', async () => 
 const installCode = source.slice(source.indexOf('  var deferredInstall = null;'),
   source.indexOf('  // ---- notifications: shell bell'));
 
-function installBoot({apple = false, installed = false, native = false, secure = true,
-    sample = false, stored = new Map()} = {}) {
+function installBoot({platform = 'desktop', installed = false, native = false,
+    secure = true, sample = false, stored = new Map()} = {}) {
   const elements = {}, handlers = {};
   let workers = 0, prompts = 0;
   const byId = id => elements[id] ??= {
-    hidden: true, addEventListener(type, fn) {this[type] = fn;}
+    hidden: true, open: false, addEventListener(type, fn) {this[type] = fn;},
+    close(){ this.open = false; }, showModal(){ this.open = true; }
   };
   vm.runInNewContext(installCode, {
     byId, document: {body: {style: {}}}, closeProfile() {},
     isInstalledWebApp: () => installed, tauriInvoke: () => native,
-    navigator: {userAgent: apple ? 'iPhone' : 'Chrome', serviceWorker: {
+    navigator: {userAgent: platform, serviceWorker: {
       async register() {workers++;}
     }},
     window: {isSecureContext: secure, __OWLET_SAMPLE_DATA__: sample,
@@ -107,34 +108,34 @@ function installBoot({apple = false, installed = false, native = false, secure =
     eligible() { handlers.beforeinstallprompt?.({preventDefault() {}, prompt() {prompts++;}}); }};
 }
 
-test('Chromium shows an install offer only after the browser says it can install', () => {
-  const app = installBoot();
+test('Android tip can offer the real install action once Chromium exposes it', () => {
+  const app = installBoot({platform:'Android'});
   assert.equal(app.workers(), 1);
-  assert.equal(app.byId('installOffer').hidden, true);
+  assert.equal(app.byId('installOffer').open, true);
+  assert.equal(app.byId('installOfferButton').hidden, true);
   app.eligible();
-  assert.equal(app.byId('installOffer').hidden, false);
+  assert.equal(app.byId('installOfferButton').hidden, false);
   assert.equal(app.prompts(), 0);
   app.byId('installOfferButton').click();
   assert.equal(app.prompts(), 1);
-  assert.equal(app.byId('installOffer').hidden, true);
+  assert.equal(app.byId('installOffer').open, false);
 });
 
-test('iPhone opens manual steps; installed, native, sample and insecure views stay quiet', () => {
-  const app = installBoot({apple: true});
-  assert.equal(app.byId('installOffer').hidden, false);
-  app.byId('installOfferButton').click();
-  assert.equal(app.byId('installBackdrop').hidden, false);
-  assert.equal(app.byId('installPwaBtn').hidden, true);
-  for (const flags of [{installed:true}, {native:true}, {sample:true}, {secure:false}]) {
-    const excluded = installBoot({apple:true, ...flags});
+test('iPhone shows manual steps; installed, desktop, native, sample and insecure stay quiet', () => {
+  const app = installBoot({platform:'iPhone'});
+  assert.equal(app.byId('installOffer').open, true);
+  assert.match(app.byId('installOfferHint').textContent, /Add to Home Screen/);
+  for (const flags of [{installed:true}, {native:true}, {sample:true}, {secure:false},
+      {platform:'desktop'}]) {
+    const excluded = installBoot({platform:'iPhone', ...flags});
     excluded.eligible();
-    assert.equal(excluded.byId('installOffer').hidden, true, JSON.stringify(flags));
+    assert.equal(excluded.byId('installOffer').open, false, JSON.stringify(flags));
   }
 });
 
-test('Install hint dismisses without surfacing again', () => {
-  const stored = new Map(), app = installBoot({apple:true, stored});
-  app.byId('installOfferSkip').click();
-  assert.equal(app.byId('installOffer').hidden, true);
-  assert.equal(installBoot({apple:true, stored}).byId('installOffer').hidden, true);
+test('Mobile install tip shows only once even if the dialog is closed by Escape', () => {
+  const stored = new Map(), app = installBoot({platform:'iPhone', stored});
+  assert.equal(app.byId('installOffer').open, true);
+  app.byId('installOffer').close();
+  assert.equal(installBoot({platform:'iPhone', stored}).byId('installOffer').open, false);
 });

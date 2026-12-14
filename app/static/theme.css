@@ -505,10 +505,27 @@ body.themed * { box-sizing: border-box; }
 .shell-main { max-width: 940px; margin: 0 auto; padding: 30px 20px 90px;
   overflow-x: clip; }
 .shell-main.wide { max-width: 1540px; padding-top: 18px; }
-.push-guide { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 12px; margin-bottom: 18px; padding: 14px; border: 1px solid var(--surface-line); border-radius: 12px; background: var(--surface); }
+.mobile-install-tip { color: var(--ink); background: var(--surface-solid);
+  border: 1px solid var(--surface-line); border-radius: 16px; padding: 20px;
+  max-width: min(420px, calc(100vw - 32px)); margin: auto; }
+.mobile-install-tip::backdrop { background: rgb(10 15 30 / .46); }
+.mobile-install-tip h2 { margin: 0 0 10px; font-size: 1.15rem; }
+.mobile-install-tip p { margin: 0 0 12px; color: var(--dim); line-height: 1.45; }
+.mobile-install-tip .pp-seg button { min-height: 44px; }
+.push-guide { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
+  gap: 10px 12px; margin-bottom: 18px; padding: 15px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--surface-line));
+  border-radius: 14px; background: var(--surface);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 13%, transparent); }
 .push-guide[hidden] { display: none; }
-.push-guide .pp-seg { flex: 0 1 auto; }
+.push-guide-icon { display: grid; place-items: center; height: 36px; width: 36px;
+  border-radius: 10px; color: var(--accent); background: var(--accent-soft); }
+.push-guide-copy b { font-size: 1rem; }
+.push-guide-copy small { display: block; margin-top: 4px; line-height: 1.45; }
+.push-guide .pp-seg { grid-column: 2; justify-self: start; }
+.push-guide .pp-seg button { min-height: 44px; }
+.push-guide .pp-seg .push-guide-action { background: var(--accent); color: var(--surface-solid); }
+@media (max-width: 360px) { .push-guide .pp-seg { grid-column: 1 / -1; } }
 .shell-footer {
   text-align: center; font-size: 11px; color: var(--faint);
   padding: 0 20px 90px; margin-top: 10px;

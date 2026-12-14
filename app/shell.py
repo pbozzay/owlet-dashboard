@@ -1006,34 +1006,45 @@ SHELL_JS = """<script>
   // ---- get the app (PWA install + desktop download) ----
   var deferredInstall = null;
   var installOffer = byId('installOffer'), installOfferButton = byId('installOfferButton');
-  var installOfferKey = 'owlet-pwa-install-offer-dismissed', installOfferDismissed = false;
+  var installOfferHint = byId('installOfferHint');
+  var installOfferKey = 'owlet-mobile-install-tip-seen', installOfferDismissed = false;
   var appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var android = /Android/.test(navigator.userAgent);
   var canInstallWebApp = window.isSecureContext && 'serviceWorker' in navigator &&
     !tauriInvoke() && !window.__OWLET_SAMPLE_DATA__ && !isInstalledWebApp();
+  function rememberInstallOffer() {
+    installOfferDismissed = true;
+    try { localStorage.setItem(installOfferKey, '1'); } catch (_) {}
+  }
   function maybeShowInstallOffer() {
     if (!installOffer || !canInstallWebApp || installOfferDismissed ||
-        (!deferredInstall && !appleMobile)) return;
+        (!appleMobile && !android) || typeof installOffer.showModal !== 'function') return;
     try { if (localStorage.getItem(installOfferKey) === '1') return; } catch (_) {}
-    installOffer.hidden = false;
+    installOfferHint.textContent = appleMobile
+      ? 'In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown, then tap Add.'
+      : 'In Chrome, open the browser menu and choose Install app or Add to Home screen.';
+    installOfferButton.hidden = !deferredInstall;
+    installOffer.showModal();
+    rememberInstallOffer();
   }
   function dismissInstallOffer() {
-    installOfferDismissed = true;
-    if (installOffer) installOffer.hidden = true;
-    try { localStorage.setItem(installOfferKey, '1'); } catch (_) {}
+    rememberInstallOffer();
+    if (installOffer && installOffer.open) installOffer.close();
   }
   function promptWebInstall() {
     if (!deferredInstall) { openInstallModal(); return; }
     var event = deferredInstall;
     deferredInstall = null;
     closeInstallModal();
-    if (installOffer) installOffer.hidden = true;
+    if (installOffer && installOffer.open) installOffer.close();
     Promise.resolve(event.prompt()).catch(openInstallModal);
   }
   if (canInstallWebApp) {
     window.addEventListener('beforeinstallprompt', function (event) {
       event.preventDefault();
       deferredInstall = event;
+      if (installOffer && installOffer.open) installOfferButton.hidden = false;
       maybeShowInstallOffer();
     });
     window.addEventListener('appinstalled', dismissInstallOffer);
@@ -1810,24 +1821,31 @@ def render_shell(
     </span>
   </header>
   <main class="shell-main{' wide' if wide else ''}">
-    <section id="installOffer" class="push-guide" aria-labelledby="installOfferTitle" hidden>
-      <div class="set-lab">
-        <b id="installOfferTitle">Install Owlet Dashboard</b>
-        <small>Open your dashboard straight from your Home Screen or app launcher.</small>
-      </div>
+    <dialog id="installOffer" class="mobile-install-tip" aria-labelledby="installOfferTitle"
+      aria-describedby="installOfferHint">
+      <h2 id="installOfferTitle">Install Owlet to get notifications</h2>
+      <p id="installOfferHint"></p>
+      <p>Open Owlet from your Home Screen, sign in, then tap <b>Enable notifications</b>
+        if your server supports them.</p>
       <div class="pp-seg">
-        <button type="button" id="installOfferButton">Install web app</button>
-        <button type="button" id="installOfferSkip">Not now</button>
+        <button type="button" id="installOfferButton" hidden>Install web app</button>
+        <button type="button" id="installOfferSkip" autofocus>Got it</button>
       </div>
-    </section>
+    </dialog>
     <section id="pushGuide" class="push-guide" aria-labelledby="pushGuideTitle" hidden>
-      <div class="set-lab">
+      <span class="push-guide-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21a2 2 0 0 0 4 0"/>
+        </svg>
+      </span>
+      <div class="set-lab push-guide-copy">
         <b id="pushGuideTitle">Get Owlet alerts on this device</b>
         <small id="pushGuideHint" aria-live="polite">Get alerts like low sock battery even when
           the dashboard is closed. You can turn them off anytime in Settings.</small>
       </div>
       <div class="pp-seg">
-        <button type="button" id="pushGuideAction">Enable notifications</button>
+        <button class="push-guide-action" type="button" id="pushGuideAction">Enable notifications</button>
         <button type="button" id="pushGuideSkip">Not now</button>
       </div>
     </section>

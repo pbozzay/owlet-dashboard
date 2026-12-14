@@ -179,10 +179,6 @@ _LANDING = """<!doctype html>
   <title>Owlet Dashboard — every night, remembered</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <style>
-    .login-install {{ margin-top:16px; padding:12px; border:1px solid var(--line); border-radius:10px; }}
-    .login-install button {{ width:auto; margin:0 8px 0 0; padding:8px 12px; min-height:44px; }}
-    .login-install #loginInstallSkip {{ color:var(--ink); background:transparent; }}
-    .login-install p {{ font-size:13px; color:var(--dim); margin-top:8px; }}
     /* Split screen: the story lives on a night-coloured panel (the app's own
        Tonight palette), the sign-in gets an uncontested half of the page. */
     :root {{
@@ -297,7 +293,6 @@ _LANDING = """<!doctype html>
         <button type="submit">Sign in</button>
       </form>
       {signup_line}
-      {install_offer}
       <div class="fine">
         <p>{privacy_copy}</p>
         <p>Free, open source, and unofficial — provided as-is, not affiliated with Owlet Baby
@@ -335,54 +330,13 @@ DESKTOP_PRIVACY_COPY = (
 _LOGIN_INSTALL_HEAD = """<link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />"""
 
-_LOGIN_INSTALL_OFFER = """<section id="loginInstallOffer" class="login-install" hidden
-      aria-label="Install Owlet Dashboard">
-      <button id="loginInstallAction" type="button">Install web app</button>
-      <button id="loginInstallSkip" type="button">Not now</button>
-      <p id="loginInstallHelp" hidden>In Safari, tap Share, then Add to Home Screen.
-        Turn on Open as Web App if shown, then tap Add.</p>
-    </section>"""
-
 _LOGIN_INSTALL_SCRIPT = """<script>
 (function () {
-  var offer = document.getElementById('loginInstallOffer');
-  if (!offer || !window.isSecureContext || !('serviceWorker' in navigator) ||
-      window.__OWLET_APP_VERSION__ || window.__TAURI__ || window.__OWLET_SAMPLE_DATA__ ||
-      navigator.standalone === true ||
-      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) return;
-  var help = document.getElementById('loginInstallHelp');
-  var key = 'owlet-pwa-install-offer-dismissed', promptEvent = null, dismissed = false;
-  var appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  function reveal() {
-    if (dismissed) return;
-    try { if (localStorage.getItem(key) === '1') return; } catch (_) {}
-    offer.hidden = false;
-  }
-  function dismiss() {
-    dismissed = true;
-    offer.hidden = true;
-    try { localStorage.setItem(key, '1'); } catch (_) {}
-  }
-  window.addEventListener('beforeinstallprompt', function (event) {
-    event.preventDefault();
-    promptEvent = event;
-    reveal();
-  });
-  window.addEventListener('appinstalled', dismiss);
-  document.getElementById('loginInstallAction').addEventListener('click', function () {
-    if (!promptEvent) { help.hidden = false; return; }
-    var event = promptEvent;
-    promptEvent = null;
-    offer.hidden = true;
-    Promise.resolve(event.prompt()).catch(function () { if (appleMobile) reveal(); });
-  });
-  document.getElementById('loginInstallSkip').addEventListener('click', dismiss);
-  if (appleMobile) reveal();
+  if (!window.isSecureContext || !('serviceWorker' in navigator) ||
+      window.__OWLET_APP_VERSION__ || window.__TAURI__ || window.__OWLET_SAMPLE_DATA__) return;
   navigator.serviceWorker.register('/sw.js').catch(function () {});
 })();
 </script>"""
-
 
 def login_page(error: str | None = None, desktop_mode: bool = False) -> str:
     # Desktop is a purely local login (seeded admin account), not a web
@@ -400,7 +354,6 @@ def login_page(error: str | None = None, desktop_mode: bool = False) -> str:
         email_label = "Email"
     return _LANDING.format(
         install_head="" if desktop_mode else _LOGIN_INSTALL_HEAD,
-        install_offer="" if desktop_mode else _LOGIN_INSTALL_OFFER,
         install_script="" if desktop_mode else _LOGIN_INSTALL_SCRIPT,
         error=_error(error),
         privacy_copy=DESKTOP_PRIVACY_COPY if desktop_mode else HOSTED_PRIVACY_COPY,

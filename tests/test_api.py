@@ -1660,7 +1660,7 @@ def test_login_only_offers_web_install_on_web():
 
     web = login_page()
     assert 'rel="manifest" href="/manifest.webmanifest"' in web
-    assert 'id="loginInstallOffer"' in web
+    assert 'id="loginInstallOffer"' not in web
     assert "navigator.serviceWorker.register('/sw.js')" in web
     assert 'id="pushGuide"' not in web
 
