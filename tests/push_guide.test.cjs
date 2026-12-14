@@ -12,6 +12,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
     server = true, denied = false, subscribed = false, failSave = false, stored = new Map()} = {}) {
   const ids = {};
   const requests = [];
+  const openedSettings = [];
   let permissions = 0;
   const element = id => ids[id] ??= {
     hidden: true, disabled: false, classList: {toggle() {}}, setAttribute() {},
@@ -36,6 +37,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
     document: {querySelectorAll: () => []},
     localStorage: {getItem: key => stored.get(key), setItem: (key, val) => stored.set(key, val)},
     byId: element, tauriInvoke: () => native, atob,
+    openSettingsModal: pane => openedSettings.push(pane),
     fetch: async (url, options) => {
       requests.push(url);
       if (url.endsWith('/preferences')) {
@@ -47,7 +49,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
     }
   });
   await settle();
-  return {element, requests, permissions: () => permissions};
+  return {element, requests, openedSettings, permissions: () => permissions};
 }
 
 test('guide appears only for eligible standalone sessions, including iOS', async () => {
@@ -76,6 +78,11 @@ test('enable asks from the tap and offers a separate test', async () => {
   await settle();
   assert.equal(app.requests.at(-1), '/api/push/test');
   assert.match(app.element('pushGuideHint').textContent, /Test sent/);
+  assert.equal(button.textContent, 'Configure notifications');
+  button.click();
+  assert.deepEqual(app.openedSettings, ['alerts']);
+  assert.equal(app.element('pushGuide').hidden, true);
+  assert.equal(app.requests.filter(path => path === '/api/push/test').length, 1);
 });
 
 test('Not now persists without granting permission or subscribing', async () => {

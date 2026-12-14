@@ -162,12 +162,13 @@ SHELL_JS = """<script>
 
   // ---- settings modal ----
   var settingsBackdrop = byId('settingsBackdrop');
-  function openSettingsModal() {
+  function openSettingsModal(preferredPane) {
     if (!settingsBackdrop) return;
     closeProfile();
     settingsBackdrop.hidden = false;
     document.body.style.overflow = 'hidden';
-    showSettingsPane(localStorage.getItem('owletSettingsPane') || 'baby');
+    showSettingsPane(typeof preferredPane === 'string'
+      ? preferredPane : (localStorage.getItem('owletSettingsPane') || 'baby'));
     populateTimezones();
     loadDevicePanel();
     loadSigninEmail();
@@ -652,7 +653,7 @@ SHELL_JS = """<script>
     var powerChoice = byId('pushPowerChoice'), choiceStatus = byId('pushChoiceStatus');
     var guide = byId('pushGuide'), guideHint = byId('pushGuideHint');
     var guideAction = byId('pushGuideAction'), guideSkip = byId('pushGuideSkip');
-    var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false;
+    var guideKey = 'owlet-push-guide-dismissed', guideOn = false, guideDismissed = false, guideTested = false;
     function say(text) {
       if (hint) hint.textContent = text;
       if (guide && !guide.hidden) guideHint.textContent = text;
@@ -708,12 +709,13 @@ SHELL_JS = """<script>
       }
     }
     function show(subscribed) {
-      if (!subscribed) showChoices(null);
+      if (!subscribed) { showChoices(null); guideTested = false; }
       toggle.textContent = subscribed ? 'Turn off' : 'Turn on';
       toggle.classList.toggle('active', !!subscribed);
       test.hidden = !subscribed;
       guideOn = !!subscribed;
-      if (guideAction) guideAction.textContent = guideOn ? 'Send test' : 'Enable alerts';
+      if (guideAction) guideAction.textContent = guideTested ? 'Configure notifications' :
+        (guideOn ? 'Send test' : 'Enable alerts');
       if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
       say(subscribed
         ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
@@ -826,13 +828,17 @@ SHELL_JS = """<script>
         say('Could not change push notifications: ' + (error && error.message ? error.message : 'unknown error'));
       }).then(function () { toggle.disabled = Notification.permission === 'denied'; });
     });
-    function sendTest() {
+    function sendTest(fromGuide) {
       test.disabled = true;
       if (guideAction) guideAction.disabled = true;
       return current().then(function (sub) {
         if (!sub) { show(null); return null; }
         return post('/api/push/test', { endpoint: sub.endpoint }).then(function () {
           say('Test sent. It should arrive within a few seconds, even with the dashboard closed.');
+          if (fromGuide === true && guideAction) {
+            guideTested = true;
+            guideAction.textContent = 'Configure notifications';
+          }
         });
       }).catch(function (error) {
         return forgetIfGone(error).then(function (gone) {
@@ -874,7 +880,14 @@ SHELL_JS = """<script>
     if (guideAction && guideSkip) {
       guideSkip.addEventListener('click', dismissGuide);
       guideAction.addEventListener('click', function () {
-        if (guideOn) { sendTest(); return; }
+        if (guideTested) {
+          dismissGuide();
+          openSettingsModal('alerts');
+          var target = savedChoices ? batteryChoice : toggle;
+          if (target && target.focus) target.focus();
+          return;
+        }
+        if (guideOn) { sendTest(true); return; }
         guideAction.disabled = true;
         toggle.disabled = true;
         // Keep the permission request directly in the user's tap on iOS.
