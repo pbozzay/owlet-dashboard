@@ -1,18 +1,25 @@
 # Owlet Dashboard
 
-A private, self-hosted dashboard and desktop app for Owlet Dream Sock and Smart Sock.
-See live readings, keep your own history, and explore sleep and oxygen trends beyond the recent view in the Owlet app.
+See live readings, keep your own history, and explore sleep and oxygen trends from an Owlet Dream Sock or Smart Sock.
+
+**Choose how you run it:**
+
+- **Standalone desktop app:** Install on Windows and collect directly on your PC. No Docker or separate server needed. Try the sample dashboard before connecting a sock.
+- **Self-hosted web app:** Run the server on Docker/Unraid or an always-on computer you control. Open it in a browser on any device, or install it on your phone’s Home Screen as a web app (PWA). There’s no public sign-up site.
+- **Both together:** Connect the desktop app to your self-hosted server to get Mini Mode without starting a second collector.
 
 > Unofficial and not endorsed by Owlet. Use the official Owlet app and base station for alarms. This dashboard is not a medical monitor.
 
 ## Features
 
 - **Mini Mode:** A borderless, always-on-top card for live oxygen, heart rate, and battery. Drag or resize it, click a tile for its live graph, or pin it across Windows virtual desktops. It remembers where you left it.
-- **Live dashboard:** Watch vitals and battery, pan and zoom the charts, and distinguish offline gaps from actual readings. The dashboard is also installable as a web app.
+- **Live dashboard:** Watch vitals and battery, pan and zoom synchronized charts, distinguish offline gaps from actual readings, and export the filtered readings as CSV.
+- **Mobile web app (PWA):** Open your hosted dashboard in Safari on iPhone or Chrome on Android. Add it to your Home Screen for one-tap access to the touch-friendly dashboard. Mobile Web Push is a separate feature and isn’t included here.
 - **Sleep and oxygen trends:** Use **Tonight** for the night report and **Rhythms** to compare sleep patterns across days. Drill into time buckets from five minutes to a day, or mark an optional oxygen challenge to compare before and after.
 - **Local history and backfill:** Keep your own SQLite history. Import older Owlet averages where available to fill gaps without replacing full-detail readings. Short dips can be lost in the imported averages.
 - **Windows background mode:** Close to the tray and keep collecting while your PC stays awake. The tray can show native alerts; quit from the tray or turn background mode off in settings.
-- **Flexible setup:** Collect on your desktop, self-host on Docker/Unraid, or point the desktop app at an existing server as a viewer. You can also try the entire dashboard on sample data without connecting a sock.
+- **Multiple socks and baby profiles:** Switch between linked socks and choose which child’s history to import. The dashboard can use the profile from Owlet or your own saved name and details.
+- **Sample mode, no login:** Try two weeks of sample history and a simulated live feed. Trigger a low-battery event, oxygen dip, disconnect, or recovery without using a real sock.
 
 ## Screenshots
 
@@ -48,6 +55,8 @@ The flag starts only the sample server on loopback port 8878, with no Owlet API 
 
 - **Desktop:** [Download the latest release](https://github.com/pbozzay/owlet-dashboard/releases/latest) and choose **Collect on this PC**, or **Connect to a live server**. A sleeping or powered-off PC cannot collect.
 - **Docker/Unraid:** Use the setup below for an always-on collector, then open it in a browser, install the web app, or connect from the desktop viewer.
+
+On your phone, visit your server’s HTTPS address. On iPhone, use **Safari → Share → Add to Home Screen**. On Android, use **Chrome → menu → Install app** (the wording can also be **Add to Home screen**).
 
 Run only one collector per Owlet login; two collectors can sign each other out. If needed, pick the correct child in **Settings → Baby** before importing any history. Manual profile edits take precedence over imported details.
 
