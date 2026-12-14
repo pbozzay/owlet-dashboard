@@ -34,20 +34,12 @@ class PushStore:
                     auth TEXT NOT NULL,
                     label TEXT NOT NULL DEFAULT '',
                     session_hash TEXT,
-                    oxygen_alerts INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     last_success_at TEXT,
                     last_error TEXT
                 )
                 """
             )
-            # A database that subscribed devices before oxygen alerts existed has
-            # the table without this column, and IF NOT EXISTS leaves it alone.
-            cursor = await db.execute("PRAGMA table_info(push_subscriptions)")
-            if "oxygen_alerts" not in {row[1] for row in await cursor.fetchall()}:
-                await db.execute(
-                    "ALTER TABLE push_subscriptions ADD COLUMN oxygen_alerts INTEGER NOT NULL DEFAULT 0"
-                )
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)"
             )
@@ -99,10 +91,6 @@ class PushStore:
                     auth=excluded.auth,
                     label=excluded.label,
                     session_hash=excluded.session_hash,
-                    -- re-sending a subscription keeps its owner's choice; a
-                    -- device that changes hands starts with oxygen alerts off
-                    oxygen_alerts=CASE WHEN push_subscriptions.user_id = excluded.user_id
-                                       THEN push_subscriptions.oxygen_alerts ELSE 0 END,
                     last_error=NULL
                 """,
                 (user_id, endpoint, p256dh, auth, label, session_hash),
@@ -143,41 +131,16 @@ class PushStore:
             row = await cursor.fetchone()
         return _subscription_info(row) if row else None
 
-    async def oxygen_alerts_enabled(self, endpoint: str, *, user_id: int) -> bool | None:
-        """This device's oxygen-alert choice, or None if it is not subscribed."""
+    async def subscriptions_for_account(self, account_id: int) -> list[dict[str, Any]]:
+        """Devices of the user who owns this Owlet account — nobody else's."""
         await self.init()
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT oxygen_alerts FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
-                (endpoint, user_id),
-            )
-            row = await cursor.fetchone()
-        return bool(row[0]) if row else None
-
-    async def set_oxygen_alerts(self, endpoint: str, *, user_id: int, enabled: bool) -> bool:
-        """False when that device is not one of this user's subscriptions."""
-        await self.init()
-        async with self._connect() as db:
-            cursor = await db.execute(
-                "UPDATE push_subscriptions SET oxygen_alerts = ? WHERE endpoint = ? AND user_id = ?",
-                (1 if enabled else 0, endpoint, user_id),
-            )
-            await db.commit()
-            return cursor.rowcount > 0
-
-    async def subscriptions_for_account(
-        self, account_id: int, *, oxygen_only: bool = False
-    ) -> list[dict[str, Any]]:
-        """Devices of the user who owns this Owlet account — nobody else's.
-        With oxygen_only, just the ones that opted in to oxygen alerts."""
-        await self.init()
-        async with self._connect() as db:
-            cursor = await db.execute(
-                f"""
+                """
                 SELECT s.endpoint, s.p256dh, s.auth
                 FROM push_subscriptions s
                 JOIN accounts a ON a.user_id = s.user_id
-                WHERE a.id = ?{" AND s.oxygen_alerts = 1" if oxygen_only else ""}
+                WHERE a.id = ?
                 ORDER BY s.id
                 """,
                 (account_id,),
