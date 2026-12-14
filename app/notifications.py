@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.models import OwletReading
+from app.quality import is_offline_reading
 
 
 class NotificationEvent(BaseModel):
@@ -19,6 +20,27 @@ class NotificationEvent(BaseModel):
     battery: float | None = None
     sleep_state: str | None = None
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+BATTERY_THRESHOLD = 10
+BATTERY_THRESHOLD_EVENT = "battery_threshold_10"
+
+
+def valid_battery_percent(reading: OwletReading) -> float | None:
+    battery = reading.battery
+    if (battery is None or not 0 <= battery <= 100 or is_offline_reading(reading)
+            or reading.raw.get("sample_device") or reading.raw.get("sample_data")
+            or reading.raw.get("source") == "owlet_history_backfill"):
+        return None
+    return battery
+
+
+def battery_threshold_event(reading: OwletReading) -> NotificationEvent:
+    return _event(
+        reading, BATTERY_THRESHOLD_EVENT, "warning", "Owlet sock battery is low",
+        "The sock battery reached 10% or less. Charge the sock soon.",
+        {"source": "battery_percentage", "threshold": BATTERY_THRESHOLD},
+    )
 
 
 ALERT_RULES = [

@@ -1,0 +1,88 @@
+# Development and API reference
+
+## Local development
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"   # .venv/bin/... on mac/linux
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8888
+```
+
+Open:
+
+- Sign in / sign up: <http://127.0.0.1:8888/>
+- Health: <http://127.0.0.1:8888/api/health>
+- All readings JSON (session required): <http://127.0.0.1:8888/api/readings>
+- Recent readings JSON: <http://127.0.0.1:8888/api/readings?hours=24>
+- Summary JSON: <http://127.0.0.1:8888/api/summary>
+
+Dashboard features:
+
+- installable PWA shell with manifest, icons, service worker, and an in-app install button
+- live auto-refresh every 15 seconds with the countdown folded into the Refresh button
+- first-load overlay that shows progress while readings load and charts draw, so the dashboard does not feel frozen during startup
+- primary full-width vitals trace with synchronized drag/pan/zoom, plus a dotted red 85% SpO₂ reference line for spotting deeper drops
+- top-bar device selector with `device=<serial>` URL filtering, compact mobile sock labels, and a one-row mobile control strip with live pulse, notification badge, O₂ challenge shortcut, battery, and refresh icon
+- range, smoothing, overlay toggles, and export inside a single grouped main graph toolbar; raw points are the default, and smoothed lines keep offline/no-signal points at zero without letting them contribute to averages
+- mobile defaults to a 6-hour range and uses direct horizontal touch-drag panning on time-series charts; desktop drag-select still zooms
+- compact `O₂+` menu in the main graph header for creating oxygen challenges from the current graph window or manually entered times
+- at-a-glance sleep card shows the current sleep/wake state with duration, while retaining 24h light/deep/awake totals underneath
+- oxygen challenge tracking for marked off-oxygen windows, shown as blue chart bands and excluded from normal averages/stats
+- mobile-safe oxygen challenge modal with an explicit Add new O₂ challenge form, editable start/end times, notes, delete action, per-challenge duration, avg/min O₂, avg HR, low/critical O₂ samples, sleep/awake time, and same-length prior-window comparison
+- compact sleep/wake accessory strip directly under the main vitals trace with aligned time labels, time-based hover mapping, and hover-highlighted sleep-phase bands on the main chart
+- optional full-height sleep/wake highlights on the main chart, with exact state windows or a "guess sleep windows" mode
+- ballpark sleep/wake highlights exclude exact disconnected/no-signal spans and treat meaningful movement bursts as awake evidence
+- compact O₂ trend companion chart inside the main vitals card, calculated after the primary dashboard renders, using a MACD-style 30m average vs 4h baseline signal with darker, thicker red/green bars and visible gaps across offline/missing-data periods
+- synchronized horizontal time scrollbar for panning the visible window across all aligned charts, with extra history loaded behind the default range, lazy older-history loading near the left edge, and refreshes that preserve the current zoom/pan window unless the scrollbar is already at the latest edge
+- grey disconnected/offline bands when Owlet reports zero-valued vitals or explicit sock disconnected/off flags, including stale nonzero vitals held during disconnects
+- offline/no-signal readings are zeroed in the dashboard trace/table, kept in raw payloads for debugging, and excluded from averages, trends, and sleep analysis
+- Owlet alert/notification capture for low oxygen, sock disconnect/off, heart-rate, battery, and base-power alerts emitted by Owlet/API data; measured SpO₂ dips are shown in stats/challenges/graphs but do not create notification-pane alerts
+- BTC/ETH/XMR price glance powered by CoinGecko, plus an optional hidden-by-default BTC price overlay on the main vitals chart
+- "today at a glance" latest vitals card plus top-bar battery indicator with percent and remaining-time tooltip when available
+- breathing trend card comparing recent vs prior oxygen averages
+- sleep/awake estimate using Owlet sleep-state codes (`1=awake`, `8=light sleep`, `15=deep sleep`)
+- 5m/15m/30m/1h/6h/12h/daily drill-down averages for oxygen, HR, sleep, and awake time
+- compact mobile layout with true fixed modals for notifications and oxygen challenges
+- click a row to inspect that normalized reading
+- CSV download for the current filtered view
+
+Analytics endpoints:
+
+- Insights: <http://127.0.0.1:8888/api/insights?hours=24>
+- Hourly rollups: <http://127.0.0.1:8888/api/rollups?bucket=hour&hours=24>
+- Daily rollups: <http://127.0.0.1:8888/api/rollups?bucket=day&hours=168>
+- Notifications: <http://127.0.0.1:8888/api/notifications?hours=24>
+- Oxygen challenges: <http://127.0.0.1:8888/api/oxygen-challenges?hours=24>
+- Compact widget JSON: <http://127.0.0.1:8888/api/widget?hours=24>
+
+The same compact widget payload is available on the tokenized share path at `/share/<token>/api/widget?hours=24`. iOS PWAs cannot create native Home Screen or Lock Screen widgets, but apps like Widgy or Scriptable can poll this JSON URL for a private glanceable widget.
+
+## Run tests
+
+```bash
+.venv/Scripts/python -m pytest -q   # .venv/bin/... on mac/linux
+```
+
+## Built with
+
+Credit to the open-source libraries this project stands on:
+
+- [FastAPI](https://fastapi.tiangolo.com/) + [Uvicorn](https://www.uvicorn.org/) — web framework and ASGI server
+- [pyowletapi](https://pypi.org/project/pyowletapi/) — unofficial Owlet cloud client
+- [aiosqlite](https://github.com/omnilib/aiosqlite) — async SQLite storage
+- [Pydantic](https://docs.pydantic.dev/) + [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/) — models and configuration
+- [Chart.js](https://www.chartjs.org/) + [chartjs-plugin-zoom](https://www.chartjs.org/chartjs-plugin-zoom/latest/) + [Hammer.js](https://hammerjs.github.io/) — charts with drag/pan/zoom
+- [argon2-cffi](https://argon2-cffi.readthedocs.io/) — password hashing
+- [pytest](https://docs.pytest.org/) + [HTTPX](https://www.python-httpx.org/) + [Ruff](https://docs.astral.sh/ruff/) — tests and linting
+
+## Notes on Owlet API fragility
+
+Owlet has no documented public API for this. This project intentionally isolates the unofficial dependency in `app/owlet_client.py`, so if Owlet changes auth/endpoints, the storage/API/dashboard should remain intact and only the adapter should need updates.
+
+Libraries I checked while scaffolding:
+
+- `pyowletapi` — current PyPI package, used here.
+- `jlamendo/ha-sensor.owlet` — Home Assistant integration using the modern API.
+- `hmostafa17/owlet-dream-logger` — real-time logger/dashboard with more aggressive reconnect logic.
+- `edfincham/owlet-sock-scraper` — Go + Postgres + Grafana approach.
+

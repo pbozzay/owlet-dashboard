@@ -66,7 +66,13 @@ def _json_str(value: str) -> str:
     return _json.dumps(value)
 
 
-def desktop_launcher_page(current_backend: str | None = None, error: str | None = None) -> str:
+_SAMPLE_FORM = ('<form method="post" action="/desktop/sample">'
+                '<button class="ghost" type="submit">Try with sample data</button></form>')
+
+
+def desktop_launcher_page(
+    current_backend: str | None = None, error: str | None = None, *, show_sample: bool = False,
+) -> str:
     change = ""
     if current_backend:
         change = (
@@ -74,7 +80,12 @@ def desktop_launcher_page(current_backend: str | None = None, error: str | None 
             f'<b>{html.escape(current_backend)}</b>.</p>'
         )
     prefill = html.escape(current_backend or "", quote=True)
-    return _LAUNCHER.format(error=_error(error), change=change, prefill=prefill)
+    sample = (
+        '<div class="opt"><h2>Try the dashboard without signing in</h2>'
+        '<p>Explore sample history and simulated live readings. No real sock is connected.</p>'
+        f'{_SAMPLE_FORM}</div>'
+    ) if show_sample else ""
+    return _LAUNCHER.format(error=_error(error), change=change, prefill=prefill, sample=sample)
 
 
 _LAUNCHER = """<!doctype html>
@@ -138,6 +149,7 @@ _LAUNCHER = """<!doctype html>
         is awake, so expect gaps. Good for trying it out or travel.</p>
       <form method="post" action="/desktop/use-local"><button class="ghost" type="submit">Use this PC</button></form>
     </div>
+    {sample}
     {change}
     <footer>You can switch anytime from the Instance menu.</footer>
   </div>
@@ -355,7 +367,7 @@ def signup_page(error: str | None = None) -> str:
     )
 
 
-def onboarding_page(error: str | None = None, desktop_mode: bool = False) -> str:
+def onboarding_page(error: str | None = None, desktop_mode: bool = False, *, show_sample: bool = False) -> str:
     promise = (
         """Your Owlet login is <strong>stored only on this computer</strong> so collection
     can always reconnect, even after weeks powered off."""
@@ -380,6 +392,7 @@ def onboarding_page(error: str | None = None, desktop_mode: bool = False) -> str
       </select>
       <button type="submit">Link sock and start collecting</button>
     </form>
+    {_SAMPLE_FORM if show_sample else ""}
     <div class="links"><span></span><form method="post" action="/auth/logout" style="margin:0">
       <button type="submit" style="background:none;color:#5b6b80;margin:0;padding:12px 10px;width:auto;min-height:44px;font-size:13px">
         Sign out</button></form></div>""",

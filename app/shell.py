@@ -589,6 +589,7 @@ SHELL_JS = """<script>
     return (t && t.core && typeof t.core.invoke === 'function') ? t.core.invoke : null;
   }
   function ensureNotifyPermission() {
+    if (window.__OWLET_SAMPLE_DATA__) return Promise.resolve('denied');
     // Windows has no per-app prompt: the native command works straight away,
     // so treat the desktop app as already granted.
     if (tauriInvoke()) return Promise.resolve('granted');
@@ -598,6 +599,7 @@ SHELL_JS = """<script>
     return Promise.resolve('Notification' in window ? Notification.permission : 'denied');
   }
   function pingDevice(title, body, tag) {
+    if (window.__OWLET_SAMPLE_DATA__) return;
     var invoke = tauriInvoke();
     if (invoke) {
       try { Promise.resolve(invoke('show_native_toast', { title: title, body: body })).catch(function () {}); }
@@ -611,6 +613,10 @@ SHELL_JS = """<script>
   function updateNotifHint() {
     var hint = byId('o2AlertHint');
     if (!hint) return;
+    if (window.__OWLET_SAMPLE_DATA__) {
+      hint.textContent = 'Sample alerts stay inside this window.';
+      return;
+    }
     if (tauriInvoke()) {
       hint.textContent = 'Crossing below rings the bell, shows a toast, and raises a Windows notification while the app is open.';
     } else if (!('Notification' in window)) {
@@ -1420,7 +1426,8 @@ SHELL_JS = """<script>
     var lastToasted = Number(localStorage.getItem('owletLastToastId') || 0);
     if (latest.id <= lastToasted) return;
     localStorage.setItem('owletLastToastId', String(latest.id));
-    var wantsPing = latest.severity === 'critical' || latest.event_type === 'night_readiness';
+    var wantsPing = latest.severity === 'critical' || latest.event_type === 'night_readiness'
+      || (tauriInvoke() && latest.event_type === 'battery_threshold_10');
     if (wantsPing) {
       pingDevice(
         latest.title,
@@ -1497,6 +1504,24 @@ SHELL_JS = """<script>
   pollFreshness();
   setInterval(pollFreshness, 10000);
   setInterval(paintDot, 1000);
+
+  // The native shell changes this same window's geometry when /desktop/mini
+  // loads. No native commands are granted to the connected server.
+  var miniButton = byId('miniModeButton');
+  if (miniButton && window.__OWLET_MINI_MODE__) {
+    miniButton.hidden = false;
+    window.owletOpenMiniMode = async function () {
+      await accountReady;
+      var url = new URL('/desktop/mini', window.location.origin);
+      var query = new URLSearchParams(window.location.search);
+      var device = byId('deviceSelect')?.value || query.get('device');
+      if (viewAccountId) url.searchParams.set('account', viewAccountId);
+      if (device) url.searchParams.set('device', device);
+      url.searchParams.set('return_to', window.location.pathname + window.location.search);
+      window.location.assign(url);
+    };
+    miniButton.addEventListener('click', window.owletOpenMiniMode);
+  }
 
   // ---- desktop-mode notice: collection stops when this PC sleeps ----------
   var desktopMode = false;
@@ -1613,6 +1638,7 @@ def render_shell(
       role="button" tabindex="0" aria-label="Data freshness — click to refresh"></span></a>
     <nav class="shell-tabs" aria-label="Views">{tabs_top}</nav>
     <span class="shell-side" id="profileMenuWrap">
+      <button id="miniModeButton" class="pp-link-btn" type="button" hidden title="Show the compact, always-on-top view">Mini Mode</button>
       <span class="bell-wrap">
         <button id="shellBell" class="shell-bell" type="button" aria-haspopup="true"
           aria-expanded="false" title="Notifications" aria-label="Notifications">
