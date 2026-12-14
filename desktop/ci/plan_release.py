@@ -1,4 +1,5 @@
 """Fail closed when deciding whether to promote an Owlet build to stable."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -64,22 +65,59 @@ def plan():
     output(version=version, publish=str(publish).lower())
 
 
+def asset_names(version):
+    return (f"Owlet-Dashboard-{version}-windows-setup.exe", "latest.json")
+
+
+def uploaded_assets(release, version):
+    assets = {
+        a["name"]: a for a in release["assets"]
+        if a["state"] == "uploaded" and a["size"] > 0
+    }
+    missing = set(asset_names(version)) - assets.keys()
+    if missing:
+        raise ValueError(f"Release assets are incomplete: {sorted(missing)}")
+    return assets
+
+
+def verify_draft(release, version, directory, sha):
+    if (not release["draft"] or release["prerelease"]
+            or release["tag_name"] != f"v{version}"
+            or release["target_commitish"] != sha):
+        raise ValueError("This is not the intended draft release")
+    assets = uploaded_assets(release, version)
+    for name in asset_names(version):
+        path = Path(directory) / name
+        with path.open("rb") as stream:
+            digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        if assets[name].get("digest") != digest or assets[name]["size"] != path.stat().st_size:
+            raise ValueError(f"Uploaded bytes do not match {name}")
+
+
 def verify_artifacts(releases_path, version, directory):
     tag = f"v{version}"
     found = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", check=False)
     if found.returncode == 0 and found.stdout.strip() != os.environ["GITHUB_SHA"]:
         raise ValueError(f"Existing tag {tag} points to a different commit")
     pages = json.loads(Path(releases_path).read_text())
-    stable = [
-        release["tag_name"] for page in pages for release in page
-        if not release["draft"] and not release["prerelease"]
-    ]
-    if tag in stable:
-        print(f"{tag} is already published; leave it untouched")
-        output(publish="false")
-        return
+    releases = [release for page in pages for release in page]
+    stable = [r for r in releases if not r["draft"] and not r["prerelease"]]
+    same_tag = [r for r in releases if r["tag_name"] == tag]
+    if len(same_tag) > 1:
+        raise ValueError(f"Multiple releases claim {tag}")
+    if same_tag:
+        current = same_tag[0]
+        if current in stable:
+            uploaded_assets(current, version)
+            print(f"{tag} is already published with both assets; leave it untouched")
+            output(publish="false")
+            return
+        if (not current["draft"] or current["prerelease"]
+                or current["target_commitish"] != os.environ["GITHUB_SHA"]):
+            raise ValueError(f"Refusing to modify a release not staged for this commit: {tag}")
     target = version_tuple(version)
-    for existing in stable:
+    for release in stable:
+        existing = release["tag_name"]
         if re.fullmatch(r"v\d+\.\d+\.\d+", existing) and version_tuple(existing[1:]) > target:
             raise ValueError(f"Not replacing newer stable release {existing}")
     path = Path(directory)
@@ -98,5 +136,7 @@ if __name__ == "__main__":
         plan()
     elif len(sys.argv) == 5 and sys.argv[1] == "--verify-artifacts":
         verify_artifacts(*sys.argv[2:])
+    elif len(sys.argv) == 5 and sys.argv[1] == "--verify-draft":
+        verify_draft(json.loads(Path(sys.argv[2]).read_text()), *sys.argv[3:], os.environ["GITHUB_SHA"])
     else:
-        raise SystemExit("Usage: plan_release.py [--verify-artifacts RELEASES VERSION DIR]")
+        raise SystemExit("Usage: plan_release.py [--verify-artifacts|--verify-draft JSON VERSION DIR]")

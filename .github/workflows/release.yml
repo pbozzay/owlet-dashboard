@@ -224,7 +224,8 @@ jobs:
         gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$RUNNER_TEMP/owlet-releases.json"
         git fetch --tags origin
         python desktop/ci/plan_release.py --verify-artifacts "$RUNNER_TEMP/owlet-releases.json" "$VERSION" dist-installer
-    - name: Create GitHub Release
+    - name: Upload assets to a draft release
+      id: draft
       if: steps.guard.outputs.publish == 'true'
       uses: softprops/action-gh-release@v1
       with:
@@ -235,10 +236,21 @@ jobs:
         tag_name: v${{ steps.version.outputs.version }}
         target_commitish: ${{ github.sha }}
         body_path: docs/releases/v${{ steps.version.outputs.version }}.md
-        draft: false
+        draft: true
         prerelease: false
         fail_on_unmatched_files: true
-    - name: Record publication
+    - name: Verify draft assets, then publish
       id: published
       if: steps.guard.outputs.publish == 'true'
-      run: echo 'success=true' >> "$GITHUB_OUTPUT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_ID: ${{ steps.draft.outputs.id }}
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: |
+        set -euo pipefail
+        [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+        endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+        gh api "$endpoint" > "$RUNNER_TEMP/owlet-draft.json"
+        python desktop/ci/plan_release.py --verify-draft "$RUNNER_TEMP/owlet-draft.json" "$VERSION" dist-installer
+        gh api --method PATCH "$endpoint" -F draft=false -f make_latest=true --jq '.draft' | grep -Fx false
+        echo 'success=true' >> "$GITHUB_OUTPUT"
