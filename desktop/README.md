@@ -114,6 +114,13 @@ Mac release separately.
 
 ### Test the branch without touching your Owlet account
 
+Run `owlet-dashboard-desktop.exe --sample-data` (alias `--test`) to start
+only the synthetic dashboard, on localhost:8878. On macOS use
+`open -n -a "Owlet Dashboard" --args --sample-data`. Quit and start normally
+to return to live mode. A sample-only launch does not reuse a live sidecar,
+open its database, run in the tray, or start the desktop updater.
+
+
 The **Desktop build check** runs the native executable against a temporary
 loopback fixture with no Owlet credentials. On Windows it checks the actual
 topmost flag and confirms that the same OS window shrinks and restores. On

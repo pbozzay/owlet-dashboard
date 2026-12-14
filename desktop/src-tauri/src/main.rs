@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 #[cfg(windows)]
@@ -31,7 +31,7 @@ fn is_sample_origin(page: &tauri::Url) -> bool {
     page.scheme() == "http" && page.host_str() == Some("localhost") && page.port() == Some(8878)
 }
 
-struct ServerProcess(Mutex<Option<CommandChild>>);
+struct ServerProcess(Mutex<Option<(CommandChild, u16)>>);
 
 struct FullWindow {
     size: tauri::PhysicalSize<u32>,
@@ -367,7 +367,7 @@ fn log_line(msg: &str) {
 }
 
 fn kill_sidecar(app: &tauri::AppHandle) {
-    let Some(mut child) = app.state::<ServerProcess>().0.lock().unwrap().take() else {
+    let Some((mut child, port)) = app.state::<ServerProcess>().0.lock().unwrap().take() else {
         return; // Never stop an already-running server we reused.
     };
     log_line("stopping owned sidecar");
@@ -375,7 +375,7 @@ fn kill_sidecar(app: &tauri::AppHandle) {
         // Give Uvicorn a chance to finish and the PyInstaller one-file
         // parent a chance to clean its temp directory before forcing exit.
         for _ in 0..25 {
-            if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], SERVER_ADDR.1)), Duration::from_millis(100)).is_err() {
+            if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100)).is_err() {
                 log_line("owned sidecar stopped listening");
                 return;
             }
@@ -561,6 +561,7 @@ fn mini_initialization(app: &tauri::AppHandle) -> String {
 
 fn main() {
     log_line("--- app start ---");
+    let sample_only = std::env::args_os().skip(1).any(|arg| arg == "--sample-data" || arg == "--test");
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.manage(windows_tray::TrayState::default())
@@ -571,16 +572,17 @@ fn main() {
         .invoke_handler(tauri::generate_handler![show_native_toast])
         .manage(ServerProcess(Mutex::new(None)))
         .manage(ViewMode::default())
-        .menu(|handle| {
+        .menu(move |handle| {
             use tauri::menu::{MenuBuilder, SubmenuBuilder};
             // The escape hatch from a remote instance: the remote page is
             // sandboxed from our IPC, so switching backends lives in a native
             // menu that can always navigate the window home to the launcher.
-            let instance = SubmenuBuilder::new(handle, "Instance")
-                .text("switch", "Switch server\u{2026}")
-                .text("reload", "Reload");
+            let instance = SubmenuBuilder::new(handle, "Instance");
+            let instance = if sample_only { instance } else { instance.text("switch", "Switch server\u{2026}") };
+            let instance = instance.text("reload", "Reload");
             #[cfg(windows)]
-            let instance = instance.separator().text("check-updates", "Check for updates\u{2026}");
+            let instance = if sample_only { instance }
+                else { instance.separator().text("check-updates", "Check for updates\u{2026}") };
             let instance = instance.build()?;
             let view = SubmenuBuilder::new(handle, "View")
                 .text("mini-mode", "Toggle Mini Mode")
@@ -611,28 +613,51 @@ fn main() {
                 }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(windows)]
             set_app_user_model_id(&app.config().identifier);
-            // Reuse an already-running server (e.g. dev instance); otherwise spawn the sidecar.
-            if TcpStream::connect(SERVER_ADDR).is_err() {
-                log_line("spawning sidecar");
-                let sidecar = app.shell().sidecar("owlet-server")?;
-                let (_rx, child) = sidecar.env("OWLET_DESKTOP_MANAGED", "1").spawn()?;
-                app.state::<ServerProcess>().0.lock().unwrap().replace(child);
-                // A cold onefile exe self-extracts before booting — allow up to 45s.
-                for _ in 0..300 {
-                    if TcpStream::connect(SERVER_ADDR).is_ok() {
-                        break;
+            let url = if sample_only {
+                let (mut events, child) = app.shell().sidecar("owlet-server")?
+                    .arg("--sample-data").env("OWLET_DESKTOP_MANAGED", "1").spawn()?;
+                app.state::<ServerProcess>().0.lock().unwrap().replace((child, 8878));
+                let deadline = std::time::Instant::now() + Duration::from_secs(45);
+                let ready = 'wait: loop {
+                    while let Ok(event) = events.try_recv() {
+                        match event {
+                            CommandEvent::Stdout(line) if String::from_utf8_lossy(&line).trim() == "OWLET_SAMPLE_READY" => break 'wait true,
+                            CommandEvent::Terminated(_) | CommandEvent::Error(_) => break 'wait false,
+                            _ => {}
+                        }
                     }
-                    std::thread::sleep(Duration::from_millis(150));
+                    if std::time::Instant::now() >= deadline { break false; }
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                if !ready {
+                    kill_sidecar(app.handle());
+                    return Err(std::io::Error::other("Sample dashboard did not start. Check whether port 8878 is occupied.").into());
                 }
+                "http://localhost:8878/".to_string()
             } else {
-                log_line("reusing already-running server on 8877");
-            }
-            let reachable = TcpStream::connect(SERVER_ADDR).is_ok();
-            log_line(&format!("server reachable: {reachable}; creating window"));
-            let url = format!("http://{}:{}/", SERVER_ADDR.0, SERVER_ADDR.1);
+                // Reuse an already-running server (e.g. dev instance); otherwise spawn the sidecar.
+                if TcpStream::connect(SERVER_ADDR).is_err() {
+                    log_line("spawning sidecar");
+                    let sidecar = app.shell().sidecar("owlet-server")?;
+                    let (_rx, child) = sidecar.env("OWLET_DESKTOP_MANAGED", "1").spawn()?;
+                    app.state::<ServerProcess>().0.lock().unwrap().replace((child, SERVER_ADDR.1));
+                    // A cold onefile exe self-extracts before booting — allow up to 45s.
+                    for _ in 0..300 {
+                        if TcpStream::connect(SERVER_ADDR).is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                } else {
+                    log_line("reusing already-running server on 8877");
+                }
+                let reachable = TcpStream::connect(SERVER_ADDR).is_ok();
+                log_line(&format!("server reachable: {reachable}; creating window"));
+                format!("http://{}:{}/", SERVER_ADDR.0, SERVER_ADDR.1)
+            };
             // Hand the web UI our own version so it can show which desktop build
             // is running — this is the value the updater compares, so it's the
             // one that proves an update actually landed. Runs before page scripts.
@@ -691,8 +716,10 @@ fn main() {
                     #[cfg(windows)]
                     {
                         install_windows_mini_drag(&win);
-                        if let Err(err) = windows_tray::install(app.handle()) {
-                            log_line(&format!("Windows tray unavailable; close will quit: {err}"));
+                        if !sample_only {
+                            if let Err(err) = windows_tray::install(app.handle()) {
+                                log_line(&format!("Windows tray unavailable; close will quit: {err}"));
+                            }
                         }
                     }
                     let close_window = win.clone();
@@ -715,19 +742,21 @@ fn main() {
                     // release installs without the user hunting for it. Silent —
                     // no news is no interruption; failures just log.
                     #[cfg(windows)]
-                    tauri::async_runtime::spawn(run_update(app.handle().clone(), true));
+                    if !sample_only { tauri::async_runtime::spawn(run_update(app.handle().clone(), true)); }
                     Ok(())
                 }
                 Err(err) => {
                     // The dashboard still works without our window — hand the
                     // user their browser rather than vanishing silently.
                     log_line(&format!("window creation FAILED: {err}"));
-                    #[cfg(windows)]
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &url])
-                        .spawn();
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&url).spawn();
+                    if !sample_only {
+                        #[cfg(windows)]
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &url])
+                            .spawn();
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(&url).spawn();
+                    }
                     kill_sidecar(app.handle());
                     Err(err.into())
                 }
