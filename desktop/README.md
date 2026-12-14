@@ -130,6 +130,18 @@ it does not prove macOS window stacking, fullscreen or Spaces behavior.
 Use an isolated test machine or VM for either **test app** artifact. The
 Windows ZIP is portable (keep the two executables together), not an installer;
 the Mac bundle is an ad-hoc signed test app, not a notarized distribution.
+
+To try the Apple Silicon test bundle, unpack the GitHub artifact and the ZIP
+inside it. From the folder containing the extracted app, run:
+
+```bash
+open -n "./Owlet Dashboard.app" --args --sample-data
+```
+
+Click **Mini**, try a live chart, then click **Expand** and quit the app. The
+Windows cross-desktop pin and tray controls are not part of the Mac build.
+The hosted smoke test covers launch and compact/restore; always-on-top behavior
+alongside real apps and behavior across Spaces still need a physical Mac check.
 These do not use the production updater. Do not run them beside a production
 desktop collector: the normal app name and default local port are shared.
 For a real-window UI check without reading live data, run this from a branch
