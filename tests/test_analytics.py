@@ -143,3 +143,23 @@ def test_build_rollups_counts_active_movement_as_awake_context():
     assert rollup["movement_seconds"] == 600
     assert rollup["movement_samples"] == 2
     assert rollup["max_movement"] == 35
+
+
+def test_oxygen_measurement_counts_agree_with_saved_rollup():
+    from app.models import HISTORY_SOURCE
+    from app.reading_rollups import summarize_readings
+    from app.rhythm_rollups import render_rhythms
+
+    live = _reading("2026-07-03T10:01:00Z")
+    imported = _reading("2026-07-03T10:02:00Z")
+    imported.raw["source"] = HISTORY_SOURCE
+    offline = _reading("2026-07-03T10:03:00Z")
+    offline.sock_off = True
+    missing = _reading("2026-07-03T10:04:00Z", spo2=None)
+    rows = [live, imported, offline, missing]
+    for result in (
+        build_rollups(rows, bucket="5m"),
+        render_rhythms(summarize_readings(rows, []), "5m", (90, 85)),
+    ):
+        assert result[0]["live_oxygen_samples"] == 1
+        assert result[0]["backfill_oxygen_samples"] == 1

@@ -12,7 +12,7 @@ from app.analytics import (
     _bucket_label,
     _bucket_start,
 )
-from app.models import OwletReading
+from app.models import HISTORY_SOURCE, OwletReading
 from app.reading_rollup_store import LOOKAHEAD, READING_LIMIT, WINDOW, ReadingRollups, select_window
 from app.reading_rollups import ReadingStats, StatsWindow, combine_buckets, summarize_readings
 
@@ -124,7 +124,14 @@ def render_rhythms(
     rows = []
     for key, parts in sorted(combine_buckets(window, int(bucket.removesuffix("m"))).items()):
         valid, offline = ReadingStats(), ReadingStats()
-        for (_, is_offline, challenge), stat in parts.items():
+        live_oxygen_samples = backfill_oxygen_samples = 0
+        for (source, is_offline, challenge), stat in parts.items():
+            if not is_offline and not challenge:
+                count = stat.measures.get("oxygen_saturation", [0])[0]
+                if source == HISTORY_SOURCE:
+                    backfill_oxygen_samples += count
+                else:
+                    live_oxygen_samples += count
             if not challenge:
                 (offline if is_offline else valid).merge(stat)
         if not valid.samples and not offline.samples:
@@ -144,6 +151,8 @@ def render_rhythms(
                 "total_samples": valid.samples + offline.samples,
                 "offline_samples": offline.samples,
                 "offline_seconds": offline.routine_seconds,
+                "live_oxygen_samples": live_oxygen_samples,
+                "backfill_oxygen_samples": backfill_oxygen_samples,
                 "avg_battery": _device_avg(valid, offline, "battery"),
                 "avg_signal_strength": _device_avg(valid, offline, "signal_strength"),
                 "avg_heart_rate": _avg(valid, "heart_rate"),
