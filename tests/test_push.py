@@ -45,15 +45,13 @@ class FakeTransport:
 
     def __init__(self):
         self.sent: list[tuple[str, dict, int]] = []
-        self.urgencies: list[str] = []
         self.script: list[Exception | None] = []
 
-    async def __call__(self, subscription, payload, *, ttl, urgency="normal"):
+    async def __call__(self, subscription, payload, *, ttl):
         outcome = self.script.pop(0) if self.script else None
         if outcome is not None:
             raise outcome
         self.sent.append((subscription["endpoint"], json.loads(payload), ttl))
-        self.urgencies.append(urgency)
 
 
 class Clock:
@@ -342,182 +340,19 @@ async def test_only_allowlisted_events_are_pushed(bundle):
     clinical_and_other = reading(
         NOW, low_battery=False, low_oxygen_alert=True, critical_oxygen_alert=True,
         low_heart_rate_alert=True, high_heart_rate_alert=True, high_oxygen_alert=True,
+        sock_off=True, sock_disconnected=True,
     )
     started = await bundle["store"].insert_reading(clinical_and_other, account_id=account["id"])
     assert {event.event_type for event in started} >= {
         "low_oxygen", "critical_oxygen", "low_heart_rate", "high_heart_rate", "high_oxygen",
+        "sock_off", "sock_disconnected",
     }
 
     bundle["push"].enqueue(account["id"], started)
     await bundle["push"].drain()
-    # Oxygen alerts need the device to opt in (below); the rest are never pushed.
+    # Vitals are never pushed; sock off / stopped reporting are not announced yet.
     assert bundle["transport"].sent == []
-    assert set(push_module.PUSH_EVENTS) == {
-        "low_battery", "critical_battery", "sock_disconnected", "sock_off", "lost_power",
-        *push_module.OXYGEN_EVENTS,
-    }
-    assert push_module.OXYGEN_EVENTS == {"low_oxygen", "critical_oxygen", "custom_low_oxygen"}
-
-
-# ------------------------------------------------------- oxygen alerts (opt-in)
-
-OXYGEN_URL = "/api/push/oxygen-alerts"
-
-
-def oxygen_reading(when: datetime, *, alert: bool, spo2: float = 97) -> OwletReading:
-    return OwletReading(
-        device_serial=SERIAL, recorded_at=when, heart_rate=121, oxygen_saturation=spo2, battery=80,
-        raw={"low_oxygen_alert": alert},
-    )
-
-
-@pytest.mark.asyncio
-async def test_oxygen_alerts_are_off_until_a_device_turns_them_on(bundle):
-    user, account, client = await owner_with_device(bundle)
-    assert await bundle["push_store"].oxygen_alerts_enabled(ENDPOINT, user_id=user["id"]) is False
-
-    await collect(bundle, account, oxygen_reading(NOW, alert=True))
-    assert bundle["transport"].sent == []
-    # Nobody was told, so no cooldown was spent either.
-    await collect(bundle, account, oxygen_reading(NOW + timedelta(seconds=5), alert=False))
-
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).json() == {
-        "ok": True, "oxygen_alerts": True,
-    }
-    bundle["clock"].advance(seconds=10)
-    await collect(bundle, account, oxygen_reading(NOW + timedelta(seconds=10), alert=True))
-
-    assert len(bundle["transport"].sent) == 1
-    endpoint, payload, ttl = bundle["transport"].sent[0]
-    assert endpoint == ENDPOINT and ttl == 300
-    assert payload == {
-        "title": "Owlet Dashboard",
-        "body": "Low oxygen alert. Open the dashboard to check.",
-        "tag": "owlet-low_oxygen",
-    }
-    assert not re.search(r"\d", json.dumps(payload)) and SERIAL not in json.dumps(payload)
-    assert bundle["transport"].urgencies == ["high"]
-
-
-@pytest.mark.asyncio
-async def test_oxygen_alerts_reach_only_the_devices_that_opted_in(bundle):
-    user, account, phone = await owner_with_device(bundle)
-    laptop_endpoint = "https://fcm.googleapis.com/fcm/send/laptop"
-    laptop = client_for(bundle["app"], await _second_session(bundle, user))
-    assert laptop.post("/api/push/subscribe", json={"endpoint": laptop_endpoint, "keys": KEYS}).status_code == 200
-    assert phone.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).status_code == 200
-
-    await collect(bundle, account, oxygen_reading(NOW, alert=True))
-    assert [endpoint for endpoint, _p, _t in bundle["transport"].sent] == [ENDPOINT]
-
-    # Device events still go to every subscribed device, at normal urgency.
-    await collect(bundle, account, reading(NOW + timedelta(seconds=5), low_battery=True))
-    assert [endpoint for endpoint, _p, _t in bundle["transport"].sent][1:] == [ENDPOINT, laptop_endpoint]
-    assert bundle["transport"].urgencies == ["high", "normal", "normal"]
-
-
-@pytest.mark.asyncio
-async def test_oxygen_choice_survives_a_reload_but_not_a_change_of_hands(bundle):
-    user, _account, client = await owner_with_device(bundle)
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).status_code == 200
-
-    # The page re-sends its subscription on every load; that must keep the choice.
-    again = client.post("/api/push/subscribe", json={"endpoint": ENDPOINT, "keys": KEYS})
-    assert again.json() == {"ok": True, "oxygen_alerts": True}
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": False}).json()["oxygen_alerts"] is False
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).status_code == 200
-
-    # Someone else signs in on the same browser: their copy starts with it off.
-    _other, _other_account, other_client = await owner_with_device(bundle, email="other@example.test")
-    other = (await bundle["auth"].get_user_by_email("other@example.test"))["id"]
-    assert await bundle["push_store"].oxygen_alerts_enabled(ENDPOINT, user_id=other) is False
-    assert await bundle["push_store"].oxygen_alerts_enabled(ENDPOINT, user_id=user["id"]) is None
-    assert other_client.post("/api/push/subscribe", json={"endpoint": ENDPOINT, "keys": KEYS}).json() == {
-        "ok": True, "oxygen_alerts": False,
-    }
-
-
-@pytest.mark.asyncio
-async def test_oxygen_choice_is_per_user_and_validated(bundle):
-    _user, _account, client = await owner_with_device(bundle)
-    _other, _other_account, other_client = await owner_with_device(
-        bundle, email="other@example.test", endpoint="https://web.push.apple.com/QOther-device"
-    )
-    # Another user's device, an unknown device, a bad value, no session.
-    assert other_client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).status_code == 404
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT + "x", "enabled": True}).status_code == 404
-    assert client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": "yes"}).status_code == 400
-    assert client_for(bundle["app"]).post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True}).status_code == 401
-    assert not any(
-        "/share/" in getattr(route, "path", "") and "push" in getattr(route, "path", "")
-        for route in bundle["app"].routes
-    )
-
-
-@pytest.mark.asyncio
-async def test_oxygen_alert_is_announced_when_it_starts_not_while_it_lasts(bundle):
-    _user, account, client = await owner_with_device(bundle)
-    client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True})
-    clock = bundle["clock"]
-
-    for step in range(4):  # the alert stays on for four polls
-        clock.moment = NOW + timedelta(seconds=5 * step)
-        await collect(bundle, account, oxygen_reading(clock.moment, alert=True))
-    assert len(bundle["transport"].sent) == 1
-
-    # It clears and comes straight back: inside the short oxygen cooldown, quiet.
-    clock.moment = NOW + timedelta(seconds=60)
-    await collect(bundle, account, oxygen_reading(clock.moment, alert=False))
-    clock.moment = NOW + timedelta(seconds=65)
-    await collect(bundle, account, oxygen_reading(clock.moment, alert=True))
-    assert len(bundle["transport"].sent) == 1
-
-    # A new episode after the cooldown is announced again (sooner than device events).
-    clock.moment = NOW + timedelta(seconds=push_module.OXYGEN_COOLDOWN_SECONDS + 70)
-    await collect(bundle, account, oxygen_reading(clock.moment, alert=False))
-    clock.moment += timedelta(seconds=5)
-    await collect(bundle, account, oxygen_reading(clock.moment, alert=True))
-    assert len(bundle["transport"].sent) == 2
-    assert push_module.OXYGEN_COOLDOWN_SECONDS < push_module.COOLDOWN_SECONDS
-
-
-@pytest.mark.asyncio
-async def test_the_dashboards_own_low_oxygen_level_is_pushed_to_opted_in_devices(bundle):
-    """The poller writes a 'custom_low_oxygen' row when a reading crosses the
-    level chosen in Settings; that same moment is offered to Web Push."""
-    _user, account, client = await owner_with_device(bundle)
-    client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True})
-    await bundle["store"].update_account_preferences(
-        account["id"], dashboard_preferences={"o2_alert_threshold": 92}
-    )
-    poller = Poller(
-        bundle["store"], read_once=None, account_id=account["id"], event_sink=bundle["push"].enqueue
-    )
-
-    await poller._check_custom_alert(oxygen_reading(NOW, alert=False, spo2=96))
-    await bundle["push"].drain()
-    assert bundle["transport"].sent == []
-
-    await poller._check_custom_alert(oxygen_reading(NOW + timedelta(seconds=5), alert=False, spo2=90))
-    await poller._check_custom_alert(oxygen_reading(NOW + timedelta(seconds=10), alert=False, spo2=89))
-    await bundle["push"].drain()
-
-    assert len(bundle["transport"].sent) == 1
-    _endpoint, payload, _ttl = bundle["transport"].sent[0]
-    assert payload["body"] == "Oxygen went below your alert level. Open the dashboard to check."
-    assert payload["tag"] == "owlet-custom_low_oxygen"
-    assert not re.search(r"\d", json.dumps(payload))   # neither the reading nor the level
-    rows = await bundle["store"].get_notifications(hours=None, account_ids=[account["id"]])
-    assert [row["event_type"] for row in rows["items"]] == ["custom_low_oxygen"]
-
-
-@pytest.mark.asyncio
-async def test_an_imported_or_stale_oxygen_alert_is_never_pushed(bundle):
-    _user, account, client = await owner_with_device(bundle)
-    client.post(OXYGEN_URL, json={"endpoint": ENDPOINT, "enabled": True})
-    old = NOW - timedelta(seconds=push_module.MAX_EVENT_AGE_SECONDS + 60)
-    await collect(bundle, account, oxygen_reading(old, alert=True))
-    assert bundle["transport"].sent == []
+    assert set(push_module.PUSH_EVENTS) == {"low_battery", "critical_battery", "lost_power"}
 
 
 # ------------------------------------------------------- other device events
@@ -541,21 +376,14 @@ async def test_battery_and_base_station_events_are_announced_at_once(bundle, fla
     _endpoint, payload, _ttl = bundle["transport"].sent[0]
     assert payload == {"title": "Owlet Dashboard", "body": body, "tag": f"owlet-{event_type}"}
     assert not re.search(r"\d", json.dumps(payload)) and SERIAL not in json.dumps(payload)
-    assert bundle["transport"].urgencies == ["normal"]
 
 
 @pytest.mark.asyncio
 async def test_low_and_critical_starting_together_send_one_push(bundle):
-    _user, account, client = await owner_with_device(bundle)
-    client.post("/api/push/oxygen-alerts", json={"endpoint": ENDPOINT, "enabled": True})
-    both = reading(
-        NOW, low_battery=True, critical_battery_alert=True,
-        low_oxygen_alert=True, critical_oxygen_alert=True,
-    )
+    _user, account, _client = await owner_with_device(bundle)
+    both = reading(NOW, low_battery=True, critical_battery_alert=True)
     await collect(bundle, account, both)
-    assert sorted(payload["tag"] for _e, payload, _t in bundle["transport"].sent) == [
-        "owlet-critical_battery", "owlet-critical_oxygen",
-    ]
+    assert [payload["tag"] for _e, payload, _t in bundle["transport"].sent] == ["owlet-critical_battery"]
     # Low first and critical later are two separate moments: both are announced.
     other = "OTHERSOCK0002"
     await collect(bundle, account, reading(NOW, low_battery=True, serial=other))
@@ -563,128 +391,14 @@ async def test_low_and_critical_starting_together_send_one_push(bundle):
         bundle, account,
         reading(NOW + timedelta(seconds=5), low_battery=True, serial=other, critical_battery_alert=True),
     )
-    assert [payload["tag"] for _e, payload, _t in bundle["transport"].sent][2:] == [
+    assert [payload["tag"] for _e, payload, _t in bundle["transport"].sent][1:] == [
         "owlet-low_battery", "owlet-critical_battery",
     ]
 
 
 @pytest.mark.asyncio
-async def test_sock_off_is_announced_only_if_it_stays_off_and_undocked(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_off=True))
-    assert bundle["transport"].sent == []        # may be on its way to the charger
-
-    clock.advance(seconds=61)
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_off=True))
-    assert len(bundle["transport"].sent) == 1
-    assert bundle["transport"].sent[0][1]["body"] == "The sock is off. Open the dashboard to check."
-
-
-@pytest.mark.asyncio
-async def test_sock_taken_off_and_put_on_its_charger_is_not_announced(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_off=True))
-    clock.advance(seconds=30)
-    docked = reading(clock.moment, low_battery=False, sock_off=True)
-    docked.charging = True
-    await collect(bundle, account, docked)
-    clock.advance(seconds=40)
-    still_docked = reading(clock.moment, low_battery=False, sock_off=True)
-    still_docked.charging = True
-    await collect(bundle, account, still_docked)
-    assert bundle["transport"].sent == []
-
-
-# ------------------------------------------------------- sock stopped reporting
-
-
-@pytest.mark.asyncio
-async def test_sock_disconnect_is_announced_only_after_it_lasts(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    await collect(bundle, account, reading(clock.moment, low_battery=False))
-    clock.advance(seconds=5)
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    assert bundle["transport"].sent == []       # not yet: it may come straight back
-
-    clock.advance(seconds=30)
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    assert bundle["transport"].sent == []       # still inside the wait
-
-    clock.advance(seconds=31)
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    assert len(bundle["transport"].sent) == 1
-    _endpoint, payload, _ttl = bundle["transport"].sent[0]
-    assert payload == {
-        "title": "Owlet Dashboard",
-        "body": "The sock stopped reporting. Open the dashboard to check.",
-        "tag": "owlet-sock_disconnected",
-    }
-    text = json.dumps(payload)
-    assert not re.search(r"\d", text) and SERIAL not in text
-
-    clock.advance(seconds=60)                    # still disconnected: no repeat
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    assert len(bundle["transport"].sent) == 1
-
-
-@pytest.mark.asyncio
-async def test_sock_disconnect_with_no_newer_reading_is_still_announced(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    clock.advance(seconds=61)                    # nothing else arrives at all
-    await bundle["push"].drain()
-    assert len(bundle["transport"].sent) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_brief_sock_disconnect_is_not_announced(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    clock.advance(seconds=20)
-    await collect(bundle, account, reading(clock.moment, low_battery=False))   # back again
-    clock.advance(seconds=60)
-    await collect(bundle, account, reading(clock.moment, low_battery=False))
-    assert bundle["transport"].sent == []
-
-
-@pytest.mark.asyncio
-async def test_sock_on_its_charger_is_not_announced(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-    docked = reading(clock.moment, low_battery=False, sock_disconnected=True)
-    docked.charging = True
-    await collect(bundle, account, docked)
-    clock.advance(seconds=61)
-    later = reading(clock.moment, low_battery=False, sock_disconnected=True)
-    later.charging = True
-    await collect(bundle, account, later)
-    assert bundle["transport"].sent == []
-
-
-@pytest.mark.asyncio
-async def test_unconfirmable_events_are_skipped_not_guessed(bundle):
-    _user, account, _client = await owner_with_device(bundle)
-    clock = bundle["clock"]
-
-    async def broken(*_args):
-        raise RuntimeError("database is locked")
-
-    bundle["push"].still_active = broken
-    await collect(bundle, account, reading(clock.moment, low_battery=False, sock_disconnected=True))
-    clock.advance(seconds=61)
-    await bundle["push"].drain()
-    assert bundle["transport"].sent == []
-
-
-@pytest.mark.asyncio
-async def test_worker_delivers_a_waiting_event_once_its_wait_is_over(tmp_path, monkeypatch):
-    """The real worker loop on the real clock, with a very short wait."""
-    monkeypatch.setitem(push_module.CONFIRM_SECONDS, "sock_disconnected", 0.2)
+async def test_worker_loop_delivers_what_the_poller_queues(tmp_path):
+    """The real worker loop on the real clock."""
     db = tmp_path / "owlet.sqlite3"
     store, auth_store, push_store = ReadingStore(db), AuthStore(db), PushStore(db)
     transport = FakeTransport()
@@ -702,12 +416,8 @@ async def test_worker_delivers_a_waiting_event_once_its_wait_is_over(tmp_path, m
     worker = asyncio.create_task(service.run())
     try:
         service.enqueue(account["id"], started)
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.2)
         assert [payload["tag"] for _e, payload, _t in transport.sent] == ["owlet-low_battery"]
-        await asyncio.sleep(0.4)
-        assert [payload["tag"] for _e, payload, _t in transport.sent] == [
-            "owlet-low_battery", "owlet-sock_disconnected",
-        ]
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -983,7 +693,7 @@ async def test_real_transport_encrypts_signs_and_maps_statuses(tmp_path):
         await runner.cleanup()
 
     headers, body = received[0]
-    assert headers["TTL"] == "300" and headers["Urgency"] == "normal"
+    assert headers["TTL"] == "300"
     assert headers["Content-Encoding"] == "aes128gcm"
     assert headers["Authorization"].startswith("vapid t=")
     assert application_server_key(vapid) in headers["Authorization"]
