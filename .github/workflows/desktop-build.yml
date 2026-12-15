@@ -8,19 +8,40 @@ on:
       - "app/**"
       - "pyproject.toml"
       - ".github/workflows/desktop-build.yml"
+      - ".github/workflows/release.yml"
+      - "docs/releases/**"
   push:
     branches:
+      - main
       - feature/desktop-mini-mode
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
+  group: desktop-build-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  test-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q
+
   build:
+    needs: test-main
+    if: ${{ !cancelled() && (needs.test-main.result == 'success' || needs.test-main.result == 'skipped') }}
     name: Build on ${{ matrix.os }}
     strategy:
       fail-fast: false
