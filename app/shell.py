@@ -34,7 +34,8 @@ THEME_RESOLVER = """<script>
 })();
 </script>"""
 
-SHELL_JS = """<script>
+# Its own script: the share page has no shell but draws the same oxygen levels.
+OXYGEN_LEVELS_JS = """<script>
 (function () {
   // ---- oxygen severity tiers, shared by every page ------------------------
   // One resolver so the card tint, the charts, the heatmap, the night report
@@ -54,7 +55,11 @@ SHELL_JS = """<script>
     if (critical >= warn) critical = warn - 1;
     return { warn: warn, critical: critical };
   };
+})();
+</script>"""
 
+SHELL_JS = """<script>
+(function () {
   // ---- baby pronouns, shared by every page's narrative copy ---------------
   // she / he / they. Defaults to "she" so copy reads as it always has until
   // the parent picks otherwise in Settings → Baby.
@@ -2184,6 +2189,7 @@ def render_shell(
     </div>
   </div>
   <div id="toastRack" class="toast-rack" aria-live="polite"></div>
+  {OXYGEN_LEVELS_JS}
   {SHELL_JS}
   {scripts}
 </body>

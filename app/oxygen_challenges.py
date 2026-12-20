@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.analytics import (
@@ -17,9 +17,19 @@ CRITICAL_OXYGEN_SAMPLE_THRESHOLD = 88
 
 
 def parse_time(value: str | datetime) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    """Always timezone-aware. A value without an offset is taken as UTC, so it
+    can be compared with reading timestamps, which are always aware."""
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def challenge_time(value: str | datetime) -> str:
+    """A challenge bound to store. A year typed with two digits is turned down:
+    such a period would run for centuries and take every reading with it."""
+    moment = parse_time(value)
+    if not 2000 <= moment.year <= 2100:
+        raise ValueError("year out of range")
+    return moment.isoformat()
 
 
 def serialize_time(value: str | datetime | None) -> str | None:
@@ -96,7 +106,10 @@ def challenge_analysis(
     if end < start:
         end = start
     duration = end - start
-    prior_start = start - duration
+    try:
+        prior_start = start - duration
+    except OverflowError:  # a date typed with year 26 instead of 2026
+        prior_start = start
     current = period_summary(readings, start, end)
     prior = period_summary(readings, prior_start, start, include_end=False)
     payload = {
