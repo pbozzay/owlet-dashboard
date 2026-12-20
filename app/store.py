@@ -20,6 +20,9 @@ from app.notifications import (
 from app.oxygen_challenges import challenge_analysis, parse_time, reading_in_any_period
 from app.quality import is_offline_reading
 
+# Two readings further apart than this are not one continuous episode.
+ALERT_CONTINUITY_LIMIT = timedelta(hours=1)
+
 
 # Columns _row_to_analysis_reading expects, in order: everything analytics and
 # exports need without materializing each reading's full raw payload.
@@ -43,6 +46,7 @@ _SLIM_RAW_KEYS = (
     "alerts_mask",
     "critical_oxygen_alert",
     "low_oxygen_alert",
+    "LOW_OX_ALRT",  # Legacy Owlet alias used for episode continuity.
     "high_oxygen_alert",
     "critical_battery_alert",
     "low_battery_alert",
@@ -1855,6 +1859,10 @@ class ReadingStore:
         if not current_events:
             return []
         previous = await self._previous_reading(db, reading, account_id=account_id)
+        # After a long outage nobody knows what happened in between, so a
+        # condition that is still (or again) present is announced.
+        if previous and reading.recorded_at - previous.recorded_at > ALERT_CONTINUITY_LIMIT:
+            previous = None
         previous_types = {event.event_type for event in extract_notifications(previous)} if previous else set()
         started = [event for event in current_events if event.event_type not in previous_types]
         for event in started:
