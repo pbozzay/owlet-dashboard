@@ -204,10 +204,15 @@ class Poller:
         if not isinstance(threshold, (int, float)) or threshold <= 0:
             return
         crossed = value < threshold and (previous is None or previous >= threshold)
-        rate_limited = (asyncio.get_event_loop().time() - self._last_alert_at) < 600
-        if not crossed or rate_limited:
+        if not crossed:
             return
-        self._last_alert_at = asyncio.get_event_loop().time()
+        # Until this crossing is on record, keep judging against the value before
+        # it: a dip that outlasts the 10-minute limit (or a failed write) still
+        # gets its alert, and one that recovers first does not.
+        self._last_alert_o2 = previous
+        now = asyncio.get_event_loop().time()
+        if now - self._last_alert_at < 600:
+            return
         await self.store.insert_custom_notification(
             account_id=self.account_id,
             device_serial=reading.device_serial,
@@ -219,6 +224,8 @@ class Poller:
             heart_rate=reading.heart_rate,
             oxygen_saturation=value,
         )
+        self._last_alert_o2 = value
+        self._last_alert_at = now
 
     async def _maybe_send_readiness(self) -> None:
         """Evening prep report: at the user's chosen local time, summarize the
