@@ -335,7 +335,7 @@ NOW_BODY = (
     + """</div>
     <div class="timescale">
       <span id="tsStart"></span>
-      <button class="live-chip" id="tsLive" type="button">● live</button>
+      <button class="live-chip" id="tsLive" type="button">○ no new readings</button>
       <span id="tsEnd"></span>
     </div>
     <div id="belowHero"></div>
@@ -372,6 +372,13 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     const isOffline = row => !!(row?.sock_disconnected || row?.sock_off
       || (row?.heart_rate != null && row.heart_rate <= 0)
       || (row?.oxygen_saturation != null && row.oxygen_saturation <= 0));
+
+    // The API answers "the last hour" relative to the newest stored reading, so
+    // when collection stops the last row keeps coming back. Judge it by the
+    // clock, with the same two minutes the chart uses for "collector off".
+    const COLLECTOR_GAP_MS = 2 * 60 * 1000;
+    const isStale = row => !!row
+      && !(Date.now() - Date.parse(row.recorded_at) <= Math.max(COLLECTOR_GAP_MS, pollSeconds * 3000));
 
     // Resolved from the account's settings once prefs load; defaults until then.
     let O2 = window.owletO2(null);
@@ -866,7 +873,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       el('tsStart').textContent = fmtTick(new Date(end - windowMs));
       el('tsEnd').textContent = viewEnd == null ? 'now' : fmtTick(new Date(end));
       const chip = el('tsLive');
-      chip.textContent = viewEnd == null ? '● live' : '⟳ back to now';
+      chip.textContent = viewEnd != null ? '⟳ back to now'
+        : !liveReadings.length || isStale(liveReadings[liveReadings.length - 1]) ? '○ no new readings' : '● live';
       chip.classList.toggle('paused', viewEnd != null);
     }
     el('tsLive').addEventListener('click', () => {
@@ -1818,10 +1826,11 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       el('card-hr').className = 'vital card' + (hrOut ? ' out' : '');
     }
 
-    function render(widget) {
+    function render() {
       const readings = liveReadings;
       const latestRow = readings[readings.length - 1] || null;
-      const offline = latestRow ? isOffline(latestRow) : true;
+      const stale = isStale(latestRow);
+      const offline = latestRow ? stale || isOffline(latestRow) : true;
       const stateText = latestRow && !offline ? stateLabel(latestRow.sleep_state) : null;
 
       // --- current sleep/wake session ------------------------------------
@@ -1850,7 +1859,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         ? ({ '8': 'light', '15': 'deep' }[String(latestRow.sleep_state)] || 'awake')
         : null;
       const liveRun = currentStateSince(currentRun);
-      sleepSessionText = liveRun
+      sleepSessionText = stale ? 'no recent reading' : liveRun
         ? `${liveRun.asleep ? 'asleep' : 'awake'} for ${fmtDur((Date.now() - liveRun.start) / 1000)}`
         : currentRun && currentRun.state !== 'nodata'
           ? `${currentRun.state === 'asleep' ? 'asleep' : 'awake'} for ${fmtDur((Date.now() - currentRun.start) / 1000)}`
@@ -1899,7 +1908,11 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
 
       // --- status sentence ---------------------------------------------------
       let status;
-      if (offline) {
+      if (stale) {
+        const lastAt = new Date(latestRow.recorded_at);
+        const ago = fmtDur((Date.now() - lastAt) / 1000);
+        status = `No new readings for <b>${ago}</b> (last one at ${fmtTick(lastAt)}) — the collector or its connection may be down.`;
+      } else if (offline) {
         status = `<b>${capitalized(deviceName)}</b>'s sock isn't reporting right now — it may be off or charging.`;
       } else {
         const sessionText = liveRun
@@ -1911,7 +1924,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         const o2Note = o2State.on ? ` On <b>${o2State.flow ? esc(o2State.flow) + ' ' : ''}O₂</b>.` : '';
         status = `<b>${capitalized(deviceName)}</b> is ${stateText || 'doing fine'}, ${sessionText}${nth}.${o2Note}${bedtimeLine}`;
       }
-      const shortState = offline ? "isn't reporting"
+      const shortState = stale ? 'has no recent readings' : offline ? "isn't reporting"
         : liveRun ? (liveRun.asleep ? 'is asleep' : 'is awake')
         : currentRun && currentRun.state === 'asleep' ? 'is asleep'
         : latest.sleepLevel === 'light' || latest.sleepLevel === 'deep' ? 'is asleep'
@@ -1957,18 +1970,25 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       if (el('logFeedBtn')) el('logFeedBtn').addEventListener('click', feedSheet);
     }
 
+    let readingsInFlight = false;
     async function refresh() {
+      // Repaint first if what is on screen has aged out: the request below may
+      // fail or hang, and old numbers must not keep looking current.
+      if (isStale(liveReadings[liveReadings.length - 1])) { render(); updateTimescale(); }
+      if (readingsInFlight) return;
+      readingsInFlight = true;
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 10000);
       try {
-        const [readings, widget] = await Promise.all([
-          window.owletFetch('/api/readings?hours=1&limit=2000').then(r => r.json()),
-          window.owletFetch('/api/widget?hours=24').then(r => r.json())
-        ]);
-        liveReadings = readings;
+        const response = await window.owletFetch('/api/readings?hours=1&limit=2000', { signal: controller.signal });
+        if (!response.ok) throw new Error(`readings: ${response.status}`);
+        liveReadings = await response.json();
         rebuildPoints();
-        render(widget);
+        render();
         // a panned window stays frozen; live windows track the newest data
         if (!gesture && !momentumRaf && viewEnd == null) renderCharts();
-      } catch (error) { /* keep last render */ }
+      } catch (error) { /* keep the last render; it is marked once it ages out */ }
+      finally { clearTimeout(deadline); readingsInFlight = false; }
     }
 
     async function boot() {
@@ -2000,10 +2020,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         el('statusLine').textContent = 'Could not load readings — is the collector running?';
         return;
       }
+      setInterval(refresh, Math.max(5, pollSeconds) * 1000);
       await refresh();
       ensureHistoryHours(Math.max(3, Math.ceil(windowMs / 3600000)));
       rollupsReady.then(refresh);
-      setInterval(refresh, Math.max(5, pollSeconds) * 1000);
       setInterval(async () => {  // refresh baselines occasionally
         const data = await window.owletFetch('/api/rollups?bucket=5m&hours=192&limit=100000').then(r => r.json()).catch(() => null);
         if (data) rollups = data.rollups || rollups;

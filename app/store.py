@@ -17,7 +17,12 @@ from app.notifications import (
     extract_notifications,
     valid_battery_percent,
 )
-from app.oxygen_challenges import challenge_analysis, parse_time, reading_in_any_period
+from app.oxygen_challenges import (
+    challenge_analysis,
+    challenge_time,
+    parse_time,
+    reading_in_any_period,
+)
 from app.quality import is_offline_reading
 
 
@@ -1355,8 +1360,8 @@ class ReadingStore:
         await self.init()
         if not account_id:
             raise ValueError("account_id is required")
-        start = parse_time(start_time).isoformat()
-        end = parse_time(end_time).isoformat() if end_time else None
+        start = challenge_time(start_time)
+        end = challenge_time(end_time) if end_time else None
         async with self._connect() as db:
             cursor = await db.execute(
                 """
@@ -1383,8 +1388,8 @@ class ReadingStore:
         current = await self._get_oxygen_challenge_row(challenge_id)
         if not current:
             raise KeyError(challenge_id)
-        start = parse_time(start_time).isoformat() if start_time else current[2]
-        end = None if clear_end_time else (parse_time(end_time).isoformat() if end_time else current[3])
+        start = challenge_time(start_time) if start_time else current[2]
+        end = None if clear_end_time else (challenge_time(end_time) if end_time else current[3])
         async with self._connect() as db:
             await db.execute(
                 """

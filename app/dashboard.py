@@ -1,7 +1,7 @@
 """The Data workbench: full charts, tables, exports. Rendered through the shared
 app shell for signed-in users; share links get a standalone themed page."""
 
-from app.shell import THEME_RESOLVER, render_shell
+from app.shell import OXYGEN_LEVELS_JS, THEME_RESOLVER, render_shell
 
 DATA_HEAD = r"""  <meta name="theme-color" content="#122033" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -3239,6 +3239,7 @@ def render_dashboard(api_base: str = "", *, share_mode: bool = False) -> str:
             head,
             "</head>",
             '<body class="themed">',
+            OXYGEN_LEVELS_JS,
             DATA_BODY,
             "</body>",
             "</html>",

@@ -185,3 +185,9 @@ async def test_export_quotes_spreadsheet_formula_like_serials(bundle):
     rows = _rows(bundle["client"].get(URL))
     assert rows[0]["device_serial"] == "'=1+1"
     assert rows[1]["device_serial"] == "SOCK1"
+
+
+@pytest.mark.asyncio
+async def test_a_bound_that_does_not_exist_in_utc_is_rejected(bundle):
+    for params in ({"start": "0001-01-01T00:00:00+14:00"}, {"end": "9999-12-31T23:59:59-14:00"}):
+        assert bundle["client"].get(URL, params=params).status_code == 400

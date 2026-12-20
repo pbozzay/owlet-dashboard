@@ -152,9 +152,9 @@ def _export_time(value: str | None, name: str) -> datetime | None:
         return None
     try:
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
         raise HTTPException(status_code=400, detail=f"{name} must be an ISO 8601 timestamp") from None
-    return moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def _csv_cell(value: object) -> object:
@@ -1023,20 +1023,23 @@ def create_app(
         account_id = payload.get("account_id")
         requested = (
             int(account_id)
-            if isinstance(account_id, int | str) and str(account_id).isdigit()
+            if isinstance(account_id, int | str) and str(account_id).isdecimal()
             else None
         )
         ids = await _scope(user, requested)
         if not ids:
             raise HTTPException(status_code=400, detail="Link an Owlet account first")
         target_account_id = ids[0]
-        return await store.create_oxygen_challenge(
-            start_time=start_time,
-            end_time=end_time if isinstance(end_time, str) else None,
-            label=str(payload.get("label") or "Oxygen challenge"),
-            notes=str(payload.get("notes") or ""),
-            account_id=target_account_id,
-        )
+        try:
+            return await store.create_oxygen_challenge(
+                start_time=start_time,
+                end_time=end_time if isinstance(end_time, str) else None,
+                label=str(payload.get("label") or "Oxygen challenge"),
+                notes=str(payload.get("notes") or ""),
+                account_id=target_account_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="start_time and end_time must be ISO 8601 timestamps with a four-digit year from 2000 to 2100") from exc
 
     @app.get("/api/oxygen-challenges/{challenge_id}")
     async def oxygen_challenge(
@@ -1086,6 +1089,8 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Challenge not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="start_time and end_time must be ISO 8601 timestamps with a four-digit year from 2000 to 2100") from exc
 
     @app.delete("/api/oxygen-challenges/{challenge_id}")
     async def delete_oxygen_challenge(
@@ -1115,9 +1120,13 @@ def create_app(
         if center.tzinfo is None:
             center = center.replace(tzinfo=timezone.utc)
         half = timedelta(minutes=span / 2)
+        try:
+            window_start, window_end = center - half, center + half
+        except OverflowError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
         rows = await store.get_readings_window(
-            start=center - half,
-            end=center + half,
+            start=window_start,
+            end=window_end,
             account_ids=await _scope(user, account),
         )
         return [_reading_response(row) for row in rows]
@@ -1269,7 +1278,7 @@ def create_app(
         account_id = payload.get("account_id")
         requested = (
             int(account_id)
-            if isinstance(account_id, int | str) and str(account_id).isdigit()
+            if isinstance(account_id, int | str) and str(account_id).isdecimal()
             else None
         )
         ids = await _scope(user, requested)
@@ -1285,7 +1294,7 @@ def create_app(
                 amount_ml=amount_ml,
                 duration_min=duration_min,
             )
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:   # Overflow: a moment UTC cannot hold
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
         return {"event": event}
 
