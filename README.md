@@ -1,8 +1,6 @@
 # Owlet Dashboard
 
-See live readings, keep your own history, and explore sleep and oxygen trends from an Owlet Dream Sock or Smart Sock.
-
-**Run it as a desktop app or a web service.** The Windows app can collect on your PC without a separate server. Or [self-host the Owlet Dashboard server](#run-with-docker-recommended) on Docker, Unraid, or an always-on computer. That server collects the readings and serves the same dashboard in any browser. On your phone, you can install that dashboard as a web app (PWA).
+Live readings and history for your Owlet Dream Sock or Smart Sock. Run it as a Windows app, a phone PWA, or a self-hosted web service.
 
 | Windows desktop app | Self-hosted web app on iPhone |
 | :---: | :---: |
