@@ -6,8 +6,6 @@ Live readings and history for your Owlet Dream Sock or Smart Sock. Run it as a W
 | :---: | :---: |
 | <img src="docs/screenshots/owlet-desktop-workflow.gif" width="620" alt="Windows desktop workflow with the dashboard shrinking to Mini Mode with sample vitals updating while the user works and switches desktops."> | <img src="docs/screenshots/owlet-mobile-workflow.gif" width="205" alt="iPhone workflow from opening the dashboard in Safari, installing it on the Home Screen, watching sample vitals update, and receiving an illustrated low-battery notification."> |
 
-<sub>The readings update from a simulated feed. The Windows workspace and desktop switch are composited. The iPhone system screens show an illustrated low-battery notification using the app’s actual alert text.</sub>
-
 **Choose how you run it:**
 
 - **Standalone desktop app:** Install on Windows and collect directly on your PC. No Docker or separate server needed. Try the sample dashboard before connecting a sock.
