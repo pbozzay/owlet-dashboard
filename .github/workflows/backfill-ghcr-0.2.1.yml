@@ -1,0 +1,80 @@
+name: Backfill GHCR 0.2.1
+on:
+  push:
+    branches: [ci/backfill-ghcr-0.2.1]
+    paths: [.github/workflows/backfill-ghcr-0.2.1.yml]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: owlet-ghcr-backfill-0.2.1
+  cancel-in-progress: false
+jobs:
+  retag:
+    if: github.repository == 'pbozzay/owlet-dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify published release commit
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/pbozzay/owlet-dashboard/commits/v0.2.1 --jq '.sha')" = e82d7b655db2108ab0d1e4bf2d6303957bd3ff35
+          gh api repos/pbozzay/owlet-dashboard/releases/tags/v0.2.1 --jq '(.draft == false and .prerelease == false)' | grep -Fx true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify and tag existing release image
+        run: |
+          python - <<'PY'
+          import hashlib, json, subprocess, time, urllib.error, urllib.request
+          repo = "pbozzay/owlet-dashboard"
+          image = f"ghcr.io/{repo}"
+          source = "e82d7b655db2108ab0d1e4bf2d6303957bd3ff35"
+          expected = "sha256:6ae9e6c10e92ce159c19295a67a15b243392d9794ff0ef5b82d7831b436fa498"
+          version = "0.2.1"
+          token = json.load(urllib.request.urlopen(
+              f"https://ghcr.io/token?scope=repository:{repo}:pull&service=ghcr.io",
+              timeout=20))["token"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json",
+          }
+          def inspect(ref):
+              req = urllib.request.Request(f"https://ghcr.io/v2/{repo}/manifests/{ref}", headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      raw = response.read()
+                      digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+                      assert digest == response.headers["Docker-Content-Digest"]
+                      assert any(m.get("platform") == {"architecture": "amd64", "os": "linux"} or
+                                 (m.get("platform", {}).get("architecture") == "amd64" and
+                                  m.get("platform", {}).get("os") == "linux")
+                                 for m in json.loads(raw)["manifests"]), "linux/amd64 missing"
+                      return digest
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404 and any(e.get("code") == "MANIFEST_UNKNOWN"
+                      for e in json.loads(exc.read())["errors"]):
+                      return None
+                  raise
+          assert inspect(source) == expected, "Release commit image digest changed"
+          current = inspect(version)
+          if current == expected:
+              print("Expected version already published; nothing to change")
+          elif current is None:
+              subprocess.run(["docker", "buildx", "imagetools", "create",
+                              "--tag", f"{image}:{version}", f"{image}@{expected}"], check=True)
+          else:
+              raise RuntimeError("Refusing to overwrite an existing version tag")
+          for attempt in range(6):
+              if inspect(version) == expected:
+                  print(f"Verified {image}:{version} -> {expected}, linux/amd64")
+                  break
+              time.sleep(5)
+          else:
+              raise RuntimeError("Published version did not resolve to expected digest")
+          PY
