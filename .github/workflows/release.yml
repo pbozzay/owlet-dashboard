@@ -1,7 +1,7 @@
 name: Release and Deploy
 
 # A version bump on main (or an explicit tag/manual run) runs tests, publishes
-# the Docker image to GHCR (versioned + latest, always) and to Docker Hub
+# the versioned Docker image to GHCR and to Docker Hub
 # (versioned + latest; skipped gracefully until the DOCKER_PASSWORD secret is
 # set), builds the Windows desktop installer, and cuts a GitHub Release with
 # the installer attached and Unraid update instructions.
@@ -95,8 +95,9 @@ jobs:
       run: python -c "import tomllib; print('version=' + tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])" >> $GITHUB_OUTPUT
 
     # GHCR needs no extra secret: GITHUB_TOKEN with packages:write publishes
-    # the versioned release image (plus latest) for the repository that ran
-    # the workflow, so a release always produces a pullable versioned image.
+    # the versioned release image for the repository that ran the workflow.
+    # docker.yml alone publishes GHCR latest on main; a delayed release must
+    # not roll that tag back to an earlier commit.
     - name: Log in to GHCR
       uses: docker/login-action@v3
       with:
@@ -113,7 +114,6 @@ jobs:
         push: true
         tags: |
           ghcr.io/${{ github.repository }}:${{ steps.version.outputs.version }}
-          ghcr.io/${{ github.repository }}:latest
         cache-from: type=gha
         cache-to: type=gha,mode=max
         provenance: false
