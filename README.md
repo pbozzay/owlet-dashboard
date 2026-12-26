@@ -76,7 +76,11 @@ docker run -d --name owlet-dashboard \
 
 Images are published to the GitHub Container Registry
 (`ghcr.io/pbozzay/owlet-dashboard:latest`, rebuilt on every push to main; each build is
-also tagged with its commit SHA if you want to pin one).
+also tagged with its commit SHA). Stable releases also receive a version tag,
+for example `ghcr.io/pbozzay/owlet-dashboard:0.2.1`. Pin a published version in
+Docker/Unraid to upgrade deliberately or roll back; `latest` follows main.
+Check the [tagged images](https://github.com/pbozzay/owlet-dashboard/pkgs/container/owlet-dashboard/versions?filters%5Bversion_type%5D=tagged)
+for available versions.
 
 The container stores everything in `/data` (SQLite database + WAL). It starts as
 root only long enough to make that volume writable for the runtime user, then drops
