@@ -31,6 +31,7 @@ import aiohttp
 from pyowletapi.const import REGION_INFO
 
 from app.config import Settings
+from app.owlet_profiles import services_headers, services_profile_payload
 from app.store import HISTORY_SOURCE, ReadingStore
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,12 @@ class BackfillResult(int):
 
 class OwletHistoryError(RuntimeError):
     pass
+
+
+class OwletHistoryHTTPError(OwletHistoryError):
+    def __init__(self, host: str, status: int):
+        super().__init__(f"{host} answered HTTP {status}")
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -275,6 +282,7 @@ class OwletHistoryClient:
         refresh_token: str,
         *,
         profile_id: str | None = None,
+        device_serial: str | None = None,
         fetch: Fetch | None = None,
         sleep: Sleep = asyncio.sleep,
         timezone: str = "UTC",
@@ -283,6 +291,7 @@ class OwletHistoryClient:
             raise ValueError(f"unknown Owlet region {region!r}")
         self.region = region
         self.profile_id = profile_id
+        self.device_serial = device_serial
         self._refresh_token = refresh_token
         self._suffix = ".eu" if region == "europe" else ""
         self._timezone = timezone
@@ -336,9 +345,19 @@ class OwletHistoryClient:
             if not self.profile_id:
                 raise OwletHistoryError("Choose a baby profile in Settings before backfilling")
             account_id = await self._sign_in()
-            payload = await self._get(
-                f"https://accounts{self._suffix}.owletdata.com/v2/accounts/{account_id}/profiles"
-            )
+            base = f"https://accounts{self._suffix}.owletdata.com/v2/accounts/{urllib.parse.quote(account_id, safe='')}"
+            try:
+                payload = await self._get(f"{base}/profiles")
+            except OwletHistoryHTTPError as exc:
+                if self.region != "europe" or exc.status != 500 or not self.device_serial:
+                    raise
+                try:
+                    services = await self._fetch(
+                        "GET", f"{base}/services", services_headers(self._id_token), None
+                    )
+                    payload = services_profile_payload(services, account_id, self.device_serial)
+                except ValueError as invalid:
+                    raise OwletHistoryError("EU sock profile association is unavailable or invalid") from invalid
             profiles = (payload or {}).get("profiles") or []
             name = self.profile_id
             prefix = f"accounts/{account_id}/profiles/"
@@ -378,7 +397,7 @@ class OwletHistoryClient:
                 if response.status < 400:
                     return await response.json(content_type=None)
                 if (response.status != 429 and response.status < 500) or attempt == attempts:
-                    raise OwletHistoryError(f"{host} answered HTTP {response.status}")
+                    raise OwletHistoryHTTPError(host, response.status)
                 reset = response.headers.get("x-ratelimit-reset") or response.headers.get(
                     "Retry-After"
                 )
@@ -521,7 +540,7 @@ class HistoryBackfill:
             except (KeyError, TypeError, ValueError):
                 pass
         client = self.client_factory(
-            self.region, token, profile_id=profile_id, timezone=history_timezone(prefs)
+            self.region, token, profile_id=profile_id, device_serial=serial, timezone=history_timezone(prefs)
         )
         try:
             written = await backfill_account(
@@ -611,6 +630,7 @@ async def main(argv: list[str] | None = None) -> int:
             str(account.get("region") or "world"),
             str(account["refresh_token"]),
             profile_id=profile_id,
+            device_serial=serial,
             timezone=history_timezone(account.get("dashboard_preferences") or {}),
         )
         try:
