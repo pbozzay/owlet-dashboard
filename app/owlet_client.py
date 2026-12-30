@@ -102,7 +102,10 @@ class OwletClient:
 
     async def profiles(self) -> list[dict]:
         from app.owlet_profiles import fetch_profiles
-        return await fetch_profiles(self.region, self.tokens.get("refresh") or "")
+        return await fetch_profiles(
+            self.region, self.tokens.get("refresh") or "",
+            device_serial=self.sock.serial if self.sock else None,
+        )
 
     async def read_once(self) -> OwletReading:
         wait = self._paused_until - self._clock()

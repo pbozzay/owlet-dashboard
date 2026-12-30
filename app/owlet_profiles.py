@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
@@ -50,7 +51,48 @@ def normalize_profiles(payload: object, account_id: str) -> list[dict]:
     return result
 
 
-async def fetch_profiles(region: str, refresh_token: str) -> list[dict]:
+class ServiceProfiles(list):
+    """An identity-only discovery result, not an authoritative profile/metadata list."""
+
+
+def services_profile_payload(payload: object, account_id: str, device_serial: str) -> dict:
+    """Resolve exactly one profile belonging to this authenticated account and sock."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("services"), list):
+        raise ValueError("Invalid EU services response")
+    matches = [
+        service for service in payload["services"]
+        if isinstance(service, dict)
+        and isinstance(service.get("device"), dict)
+        and service["device"].get("dsn") == device_serial
+    ]
+    if not device_serial or len(matches) != 1:
+        raise ValueError("EU sock profile association is unavailable or ambiguous")
+    profiles = matches[0].get("profiles")
+    if not isinstance(profiles, list) or len(profiles) != 1:
+        raise ValueError("EU sock profile association is unavailable or ambiguous")
+    name = profiles[0]
+    prefix = f"accounts/{account_id}/profiles/"
+    if (
+        not isinstance(name, str)
+        or not name.startswith(prefix)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", name[len(prefix):])
+    ):
+        raise ValueError("EU sock profile association is invalid")
+    return {"profiles": [{"name": name}]}
+
+
+def services_headers(id_token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {id_token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+
+async def fetch_profiles(
+    region: str, refresh_token: str, *, device_serial: str | None = None
+) -> list[dict]:
     if region not in REGION_INFO or not refresh_token:
         raise ValueError("Missing profile authentication")
     headers = {
@@ -70,12 +112,19 @@ async def fetch_profiles(region: str, refresh_token: str) -> list[dict]:
             auth = await response.json()
         account_id = str(auth["user_id"])
         suffix = ".eu" if region == "europe" else ""
-        url = f"https://accounts{suffix}.owletdata.com/v2/accounts/{quote(account_id, safe='')}/profiles"
+        base = f"https://accounts{suffix}.owletdata.com/v2/accounts/{quote(account_id, safe='')}"
         async with session.get(
-            url, headers={"Authorization": f"Bearer {auth['id_token']}"}
+            f"{base}/profiles", headers={"Authorization": f"Bearer {auth['id_token']}"}
+        ) as response:
+            if not (region == "europe" and response.status == 500 and device_serial):
+                response.raise_for_status()
+                return normalize_profiles(await response.json(), account_id)
+        async with session.get(
+            f"{base}/services", headers=services_headers(auth["id_token"])
         ) as response:
             response.raise_for_status()
-            return normalize_profiles(await response.json(), account_id)
+            payload = services_profile_payload(await response.json(), account_id, device_serial)
+            return ServiceProfiles(normalize_profiles(payload, account_id))
 
 
 def selected_profile(prefs: dict) -> dict | None:
@@ -97,6 +146,20 @@ async def save_profiles(store, account_id: int, profiles: list[dict]) -> dict:
     account = await store.get_account(account_id)
     prefs = account.get("dashboard_preferences") or {}
     selected = prefs.get("owlet_profile_id")
+    if isinstance(profiles, ServiceProfiles):
+        # The fallback is not a complete list and cannot replace an existing
+        # different selection or erase previously discovered baby metadata.
+        if len(profiles) != 1 or (selected and selected != profiles[0]["id"]):
+            raise ValueError("EU sock association does not match the saved baby profile")
+        # A services response cannot tell us that other cached profiles were removed.
+        # Keep them and the user's explicit choice; multiple profiles still require a choice.
+        found = profiles[0]
+        cached = prefs.get("owlet_profiles") or []
+        profiles = [
+            {**p, **found} if p.get("id") == found["id"] else p for p in cached
+        ]
+        if not any(p.get("id") == found["id"] for p in profiles):
+            profiles.append(found)
     if selected not in {p["id"] for p in profiles}:
         selected = profiles[0]["id"] if len(profiles) == 1 else None
     return await store.update_account_preferences(

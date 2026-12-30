@@ -26,6 +26,11 @@ even if they arrive during or after an import; adjacent averaged rows are remove
   means no import; the first child in an account is never assumed. If you need to
   change children after importing, remove the old backfilled rows first with the
   account-scoped `--remove` command below. Live readings are kept.
+- If the EU profile-list endpoint answers HTTP 500, the dashboard tries the authenticated
+  account's services list and only accepts one unambiguous profile associated with the
+  connected sock (or the account's latest live sock for a manual refresh/import).
+  This recovers the profile identity, not missing baby metadata. Other regions/errors
+  do not use this fallback, and a conflicting saved selection is not silently changed.
 - Each window is stored as **one reading per minute** carrying the window's averages and
   that minute's sleep state, so the charts draw continuous (stepped) lines rather than dots.
   The window's min/max and sample count go in `raw_json`.

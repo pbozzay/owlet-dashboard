@@ -526,7 +526,12 @@ def create_app(
         if not app.state.rate_limiter.allow(f"profile-sync:{account_id}", max_hits=5, window_seconds=60):
             raise HTTPException(status_code=429, detail="Please wait before refreshing profiles again")
         try:
-            profiles = await asyncio.wait_for(fetch_profiles(account["region"], account.get("refresh_token") or ""), timeout=20)
+            profiles = await asyncio.wait_for(
+                fetch_profiles(
+                    account["region"], account.get("refresh_token") or "",
+                    device_serial=await store.latest_live_device_serial(account_id),
+                ), timeout=20,
+            )
             updated = await save_profiles(store, account_id, profiles)
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Could not refresh baby profiles. Your saved settings are unchanged.") from exc

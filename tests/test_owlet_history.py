@@ -406,9 +406,10 @@ class RecordingClient:
 
     instances: list["RecordingClient"] = []
 
-    def __init__(self, region, refresh_token, *, profile_id=None, timezone="UTC"):
+    def __init__(self, region, refresh_token, *, profile_id=None, device_serial=None, timezone="UTC"):
         self.timezone = timezone
         self.profile_id = profile_id
+        self.device_serial = device_serial
         self.region, self.refresh_token, self.vitals_calls = region, refresh_token, 0
         RecordingClient.instances.append(self)
 
@@ -444,6 +445,7 @@ async def test_first_run_reaches_far_back_and_later_runs_only_refresh_recent_day
     # 90 days vs 7 days, in weekly requests
     assert (first.vitals_calls, later.vitals_calls) == (13, 1)
     assert first.region == "europe" and first.refresh_token == "refresh-1"
+    assert first.device_serial == later.device_serial == "DSN1"
     state = await store.history_backfill_state(account_id)
     assert state["days"] == 7 and state["minutes"] == 10 and "completed_at" in state
 
@@ -958,3 +960,88 @@ async def test_first_short_manual_import_only_credits_requested_days(tmp_path, m
     await recording_job(store, aid, initial_days=90).run_once()
     state = await store.history_backfill_state(aid)
     assert state['days'] == state['initial_lookback_days'] == 90
+
+
+class EUFallbackOwlet(FakeOwlet):
+    def __init__(self, *, status=500, services=None):
+        super().__init__()
+        self.status = status
+        self.services = services if services is not None else [
+            {"device": {"dsn": "OTHER"}, "profiles": ["accounts/acct1/profiles/other"]},
+            {"device": {"dsn": "DSN1"}, "profiles": ["accounts/acct1/profiles/prof1"]},
+        ]
+
+    async def __call__(self, method, url, headers, form=None):
+        if url.endswith("/profiles"):
+            self.calls.append((method, url, headers, form))
+            raise oh.OwletHistoryHTTPError("accounts.eu.owletdata.com", self.status)
+        if url.endswith("/services"):
+            self.calls.append((method, url, headers, form))
+            return {"services": self.services}
+        return await super().__call__(method, url, headers, form)
+
+
+@pytest.mark.asyncio
+async def test_eu_fallback_backfill_writes_synthetic_history_and_preserves_live(tmp_path):
+    store, account_id = await seeded_store(tmp_path, live_at=T0 + 300)
+    fake = EUFallbackOwlet()
+
+    def factory(*args, **kwargs):
+        assert kwargs["device_serial"] == "DSN1"
+        return oh.OwletHistoryClient(*args, **kwargs, fetch=fake)
+
+    job = recording_job(store, account_id, client_factory=factory, initial_days=1)
+    assert await job.run_once() == 7
+    assert (iso(T0 + 300), 130.0, None) in rows(store)
+    assert len([r for r in rows(store) if r[2] == oh.HISTORY_SOURCE]) == 7
+    assert len(fake.urls("/services")) == 1
+    assert fake.urls("/vitals?") and fake.urls("/sleep?")
+    assert fake.calls[2][2]["Authorization"] == "Bearer id-token"
+    assert (await store.history_backfill_state(account_id))["profile_id"] == "accounts/acct1/profiles/prof1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("region,status,serial,profile", [
+    ("world", 500, "DSN1", "accounts/acct1/profiles/prof1"),
+    ("europe", 503, "DSN1", "accounts/acct1/profiles/prof1"),
+    ("europe", 401, "DSN1", "accounts/acct1/profiles/prof1"),
+    ("europe", 500, None, "accounts/acct1/profiles/prof1"),
+    ("europe", 500, "DSN1", "accounts/acct1/profiles/other"),
+    ("europe", 500, "DSN1", "accounts/foreign/profiles/prof1"),
+    ("europe", 500, "MISSING", "accounts/acct1/profiles/prof1"),
+])
+async def test_failed_profile_validation_never_reaches_history(region, status, serial, profile):
+    fake = EUFallbackOwlet(status=status)
+    client = oh.OwletHistoryClient(region, "refresh", profile_id=profile, device_serial=serial, fetch=fake)
+    with pytest.raises(oh.OwletHistoryError):
+        await client.vitals(T0, T0 + DAY)
+    assert not fake.urls("/vitals?") and not fake.urls("/sleep?")
+    assert bool(fake.urls("/services")) == bool(region == "europe" and status == 500 and serial)
+
+
+@pytest.mark.asyncio
+async def test_eu_fallback_after_real_http_500_retries():
+    """Exercise typed status propagation with a loopback HTTP server, no Owlet traffic."""
+    responses = [(200, {}, {"id_token": "fake", "user_id": "acct1"})]
+    responses += [(500, {}, {})] * 4
+    responses += [
+        (200, {}, {"services": [{"device": {"dsn": "DSN1"}, "profiles": ["accounts/acct1/profiles/prof1"]}]}),
+        (200, {}, ONE_WINDOW),
+        (200, {}, sleep_payload()),
+    ]
+    client, waits = client_with_recorded_sleeps()
+    client.device_serial = "DSN1"
+    async with owlet_stub(responses) as (server, requests):
+        from urllib.parse import urlsplit
+
+        async def local_fetch(method, url, headers, form):
+            parts = urlsplit(url)
+            return await client._http_fetch(method, str(server.make_url(parts.path)), headers, form)
+
+        client._fetch = local_fetch
+        assert await client.vitals(T0, T0 + DAY) == ONE_WINDOW
+        assert await client.sleep(T0, T0 + DAY) == sleep_payload()
+        assert requests.count("GET /v2/accounts/acct1/profiles") == 4
+        assert requests.count("GET /v2/accounts/acct1/services") == 1
+        assert waits == [5, 10, 15]
+    await client.close()
