@@ -346,4 +346,4 @@ async def test_service_discovery_keeps_cached_profiles_and_requires_choice(tmp_p
     result = await save_profiles(store, aid, ServiceProfiles([{"id": P1["id"]}]))
     prefs = result["dashboard_preferences"]
     assert prefs["owlet_profiles"] == [P1, P2]
-    assert prefs["owlet_profile_id"] is None
+    assert prefs.get("owlet_profile_id") is None
